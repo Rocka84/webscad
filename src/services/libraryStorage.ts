@@ -1,21 +1,22 @@
 // IndexedDB persistent storage for libraries and multi-file projects
 
-export interface StoredLibraryFile {
-  path: string; // e.g., "Chamfers-for-OpenSCAD/Chamfer.scad"
+export interface StoredFile {
+  path: string; // e.g., "Chamfers-for-OpenSCAD/Chamfer.scad" or "parts/arm.scad"
   content: string;
-  source?: string; // e.g., "github:SebiTimeWaster/Chamfers-for-OpenSCAD" or "local"
+  source?: string;
   size: number;
   updatedAt: number;
 }
 
 const DB_NAME = 'webscad_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_LIBRARIES = 'libraries';
+const STORE_PROJECT_FILES = 'project_files';
 
-class LibraryStorage {
+class StorageBase {
   private dbPromise: Promise<IDBDatabase> | null = null;
 
-  private getDB(): Promise<IDBDatabase> {
+  protected getDB(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
 
     this.dbPromise = new Promise((resolve, reject) => {
@@ -26,6 +27,9 @@ class LibraryStorage {
         if (!db.objectStoreNames.contains(STORE_LIBRARIES)) {
           db.createObjectStore(STORE_LIBRARIES, { keyPath: 'path' });
         }
+        if (!db.objectStoreNames.contains(STORE_PROJECT_FILES)) {
+          db.createObjectStore(STORE_PROJECT_FILES, { keyPath: 'path' });
+        }
       };
 
       request.onsuccess = () => resolve(request.result);
@@ -34,11 +38,13 @@ class LibraryStorage {
 
     return this.dbPromise;
   }
+}
 
+class LibraryStorage extends StorageBase {
   public async saveFile(path: string, content: string, source: string = 'local'): Promise<void> {
     const db = await this.getDB();
     const cleanPath = path.replace(/^\/+/, '');
-    const entry: StoredLibraryFile = {
+    const entry: StoredFile = {
       path: cleanPath,
       content,
       source,
@@ -64,7 +70,7 @@ class LibraryStorage {
 
       for (const [rawPath, content] of Object.entries(files)) {
         const path = rawPath.replace(/^\/+/, '');
-        const entry: StoredLibraryFile = {
+        const entry: StoredFile = {
           path,
           content,
           source,
@@ -87,7 +93,7 @@ class LibraryStorage {
       const req = store.getAll();
 
       req.onsuccess = () => {
-        const items = req.result as StoredLibraryFile[];
+        const items = req.result as StoredFile[];
         const map: Record<string, string> = {};
         for (const item of items) {
           map[item.path] = item.content;
@@ -98,13 +104,13 @@ class LibraryStorage {
     });
   }
 
-  public async getList(): Promise<StoredLibraryFile[]> {
+  public async getList(): Promise<StoredFile[]> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_LIBRARIES, 'readonly');
       const store = tx.objectStore(STORE_LIBRARIES);
       const req = store.getAll();
-      req.onsuccess = () => resolve(req.result as StoredLibraryFile[]);
+      req.onsuccess = () => resolve(req.result as StoredFile[]);
       req.onerror = () => reject(req.error);
     });
   }
@@ -120,23 +126,75 @@ class LibraryStorage {
       req.onerror = () => reject(req.error);
     });
   }
+}
 
-  public async deletePrefix(prefix: string): Promise<void> {
-    const cleanPrefix = prefix.replace(/^\/+/, '');
-    const list = await this.getList();
-    const toDelete = list.filter((item) => item.path.startsWith(cleanPrefix));
-
+class ProjectStorage extends StorageBase {
+  /**
+   * Replaces all project files in IndexedDB with the current set
+   */
+  public async setAllFiles(files: Record<string, string>): Promise<void> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_LIBRARIES, 'readwrite');
-      const store = tx.objectStore(STORE_LIBRARIES);
-      for (const item of toDelete) {
-        store.delete(item.path);
+      const tx = db.transaction(STORE_PROJECT_FILES, 'readwrite');
+      const store = tx.objectStore(STORE_PROJECT_FILES);
+
+      // Clear existing project files first
+      store.clear();
+
+      const now = Date.now();
+      for (const [rawPath, content] of Object.entries(files)) {
+        const path = rawPath.replace(/^\/+/, '');
+        const entry: StoredFile = {
+          path,
+          content,
+          size: content.length,
+          updatedAt: now
+        };
+        store.put(entry);
       }
+
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   }
+
+  /**
+   * Retrieves all saved project files from IndexedDB
+   */
+  public async getAllFiles(): Promise<Record<string, string>> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_PROJECT_FILES, 'readonly');
+      const store = tx.objectStore(STORE_PROJECT_FILES);
+      const req = store.getAll();
+
+      req.onsuccess = () => {
+        const items = req.result as StoredFile[];
+        const map: Record<string, string> = {};
+        for (const item of items) {
+          map[item.path] = item.content;
+        }
+        resolve(map);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  /**
+   * Clears all project files from IndexedDB (e.g. when starting a new project)
+   */
+  public async clearAll(): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_PROJECT_FILES, 'readwrite');
+      const store = tx.objectStore(STORE_PROJECT_FILES);
+      const req = store.clear();
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  }
 }
 
+export type StoredLibraryFile = StoredFile;
 export const libraryStorage = new LibraryStorage();
+export const projectStorage = new ProjectStorage();

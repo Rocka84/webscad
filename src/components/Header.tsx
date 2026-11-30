@@ -19,6 +19,7 @@ interface HeaderProps {
   hasErrors: boolean;
   hasWarnings?: boolean;
   durationMs?: number;
+  projectFilesCount?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -38,7 +39,8 @@ export const Header: React.FC<HeaderProps> = ({
   toggleConsole,
   hasErrors,
   hasWarnings,
-  durationMs
+  durationMs,
+  projectFilesCount
 }) => {
   const [showExportMenu, setShowExportMenu] = React.useState(false);
   const [showOpenMenu, setShowOpenMenu] = React.useState(false);
@@ -73,6 +75,11 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'WASM Bereit'
                 : 'Laden...'}
             </span>
+            {projectFilesCount !== undefined && projectFilesCount > 0 && (
+              <span className="text-[10px] text-cyan-400 bg-cyan-500/10 px-1.5 py-0.5 rounded border border-cyan-500/20 font-mono font-medium">
+                📁 {projectFilesCount}
+              </span>
+            )}
           </div>
         </div>
       </div>

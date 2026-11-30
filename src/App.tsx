@@ -9,7 +9,7 @@ import { TemplatesModal } from './components/TemplatesModal';
 import { LibrariesModal } from './components/LibrariesModal';
 import { TEMPLATES, Template } from './data/templates';
 import { openscadService } from './services/openscad';
-import { libraryStorage } from './services/libraryStorage';
+import { libraryStorage, projectStorage } from './services/libraryStorage';
 import { libraryResolver } from './services/libraryResolver';
 import {
   Code2,
@@ -61,6 +61,8 @@ export function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const [isStorageReady, setIsStorageReady] = useState(false);
+
   // Load persistent libraries from IndexedDB
   const refreshLibraries = useCallback(async () => {
     try {
@@ -73,9 +75,26 @@ export function App() {
     }
   }, []);
 
+  // Initialize both libraries and project files from IndexedDB
   useEffect(() => {
-    refreshLibraries();
-  }, [refreshLibraries]);
+    async function initStorage() {
+      try {
+        const [libs, files] = await Promise.all([
+          libraryStorage.getAllFiles(),
+          projectStorage.getAllFiles()
+        ]);
+        setInstalledLibraries(libs);
+        if (files && Object.keys(files).length > 0) {
+          setProjectFiles(files);
+        }
+      } catch (e) {
+        console.error('Failed to initialize storage from IndexedDB:', e);
+      } finally {
+        setIsStorageReady(true);
+      }
+    }
+    initStorage();
+  }, []);
 
   // Load saved state from LocalStorage
   useEffect(() => {
@@ -174,14 +193,14 @@ export function App() {
   );
   const hasWarnings = Boolean(stderr && /^WARNING:/im.test(stderr));
 
-  // Auto-render once WASM is ready
+  // Auto-render once WASM and persistent storage are ready
   const initialRenderDone = useRef(false);
   useEffect(() => {
-    if (isWasmReady && !initialRenderDone.current) {
+    if (isWasmReady && isStorageReady && !initialRenderDone.current) {
       initialRenderDone.current = true;
-      handleRender();
+      handleRender(code, projectFiles, installedLibraries);
     }
-  }, [isWasmReady, handleRender]);
+  }, [isWasmReady, isStorageReady, handleRender, code, projectFiles, installedLibraries]);
 
   // Handle Missing Include Dynamic Download
   const handleDownloadMissingInclude = async () => {
@@ -287,6 +306,7 @@ export function App() {
           setCode(mainContent);
           setProjectName(detectedName);
           setProjectFiles(newFilesMap);
+          await projectStorage.setAllFiles(newFilesMap);
 
           if (extractedPresets) {
             setParameterSets(extractedPresets);
@@ -348,6 +368,7 @@ export function App() {
     setCode(mainContent);
     setProjectName(baseName);
     setProjectFiles(newFilesMap);
+    await projectStorage.setAllFiles(newFilesMap);
 
     if (foundPresets) {
       setParameterSets(foundPresets);
@@ -535,6 +556,7 @@ export function App() {
         hasErrors={hasErrors}
         hasWarnings={hasWarnings}
         durationMs={durationMs}
+        projectFilesCount={Object.keys(projectFiles).length}
       />
 
       {/* Missing Include Banner (Dynamic Auto-Resolver) */}
@@ -696,6 +718,7 @@ export function App() {
           setCode(tmpl.code);
           setProjectName(tmpl.name.replace(/\s+/g, ''));
           setProjectFiles({});
+          projectStorage.clearAll().catch(console.error);
           setParameterSets({});
           setActiveProfile(DESIGN_DEFAULTS_ID);
           handleRender(tmpl.code, {});
@@ -705,6 +728,7 @@ export function App() {
           setCode(defaultCode);
           setProjectName('NeuesProjekt');
           setProjectFiles({});
+          projectStorage.clearAll().catch(console.error);
           setParameterSets({});
           setActiveProfile(DESIGN_DEFAULTS_ID);
           handleRender(defaultCode, {});
