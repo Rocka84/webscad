@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import JSZip from 'jszip';
 import { Viewport3D } from './components/Viewport3D';
 import { CodeEditor } from './components/CodeEditor';
-import { Customizer } from './components/Customizer';
+import { Customizer, DESIGN_DEFAULTS_ID, OpenScadPresetJson } from './components/Customizer';
 import { Header } from './components/Header';
 import { ConsoleDrawer } from './components/ConsoleDrawer';
 import { TemplatesModal } from './components/TemplatesModal';
@@ -11,7 +11,18 @@ import { TEMPLATES, Template } from './data/templates';
 import { openscadService } from './services/openscad';
 import { libraryStorage } from './services/libraryStorage';
 import { libraryResolver } from './services/libraryResolver';
-import { Code2, Box, SplitSquareVertical, Sliders, UploadCloud, AlertCircle, Download, X, Loader2 } from 'lucide-react';
+import {
+  Code2,
+  Box,
+  SplitSquareVertical,
+  Sliders,
+  UploadCloud,
+  AlertCircle,
+  Download,
+  X,
+  Loader2,
+  BookmarkCheck
+} from 'lucide-react';
 
 type ViewMode = 'split' | 'code' | '3d' | 'customizer';
 
@@ -23,6 +34,10 @@ export function App() {
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
 
+  // Customizer Parameter Sets / Profiles (OpenSCAD JSON format)
+  const [parameterSets, setParameterSets] = useState<Record<string, Record<string, string>>>({});
+  const [activeProfile, setActiveProfile] = useState<string>(DESIGN_DEFAULTS_ID);
+
   const [isWasmReady, setIsWasmReady] = useState(openscadService.ready);
   const [isRendering, setIsRendering] = useState(false);
   const [stdout, setStdout] = useState('');
@@ -32,6 +47,7 @@ export function App() {
   const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
   const [isLibrariesOpen, setIsLibrariesOpen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Missing Include notification state
   const [missingInclude, setMissingInclude] = useState<string | null>(null);
@@ -39,6 +55,11 @@ export function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
 
   // Load persistent libraries from IndexedDB
   const refreshLibraries = useCallback(async () => {
@@ -65,8 +86,17 @@ export function App() {
       const savedName =
         localStorage.getItem('webscad_current_name') ||
         localStorage.getItem('scadpocket_current_name');
+      const savedPresets = localStorage.getItem('webscad_current_presets');
+      const savedProfile = localStorage.getItem('webscad_current_profile');
+
       if (savedCode) setCode(savedCode);
       if (savedName) setProjectName(savedName);
+      if (savedPresets) {
+        try {
+          setParameterSets(JSON.parse(savedPresets));
+        } catch {}
+      }
+      if (savedProfile) setActiveProfile(savedProfile);
     } catch {}
   }, []);
 
@@ -75,8 +105,10 @@ export function App() {
     try {
       localStorage.setItem('webscad_current_code', code);
       localStorage.setItem('webscad_current_name', projectName);
+      localStorage.setItem('webscad_current_presets', JSON.stringify(parameterSets));
+      localStorage.setItem('webscad_current_profile', activeProfile);
     } catch {}
-  }, [code, projectName]);
+  }, [code, projectName, parameterSets, activeProfile]);
 
   // WASM ready listener
   useEffect(() => {
@@ -176,10 +208,39 @@ export function App() {
     }
   };
 
-  // Process selected or dropped files (supports .scad, .zip, multi-files, and folders)
+  // Helper to parse OpenSCAD customizer JSON
+  const tryParsePresetJson = (jsonString: string): Record<string, Record<string, string>> | null => {
+    try {
+      const data = JSON.parse(jsonString) as OpenScadPresetJson;
+      if (data && data.parameterSets && typeof data.parameterSets === 'object') {
+        return data.parameterSets;
+      }
+    } catch {}
+    return null;
+  };
+
+  // Process selected or dropped files (supports .scad, .zip, .json, and folders)
   const processFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
+
+    // Check if only a JSON profile file was uploaded / dropped
+    if (files.length === 1 && files[0].name.endsWith('.json')) {
+      try {
+        const text = await files[0].text();
+        const loaded = tryParsePresetJson(text);
+        if (loaded) {
+          setParameterSets((prev) => ({ ...prev, ...loaded }));
+          const firstKey = Object.keys(loaded)[0];
+          if (firstKey) setActiveProfile(firstKey);
+          showToast(`Profile aus ${files[0].name} erfolgreich importiert!`);
+          return;
+        }
+      } catch (err: any) {
+        alert('Fehler beim Lesen der JSON-Datei: ' + err.message);
+        return;
+      }
+    }
 
     // 1. Check for ZIP archive (e.g. from Google Drive or local backup)
     const zipFile = files.find((f) => f.name.endsWith('.zip'));
@@ -189,6 +250,7 @@ export function App() {
         const newFilesMap: Record<string, string> = {};
         let mainContent = '';
         let detectedName = zipFile.name.replace(/\.zip$/i, '');
+        let extractedPresets: Record<string, Record<string, string>> | null = null;
 
         for (const [relPath, zipEntry] of Object.entries(zip.files)) {
           if (!zipEntry.dir) {
@@ -209,6 +271,14 @@ export function App() {
                   detectedName = basename;
                 }
               }
+
+              // Check for companion OpenSCAD preset JSON file
+              if (relPath.endsWith('.json')) {
+                const presets = tryParsePresetJson(text);
+                if (presets) {
+                  extractedPresets = presets;
+                }
+              }
             }
           }
         }
@@ -217,6 +287,16 @@ export function App() {
           setCode(mainContent);
           setProjectName(detectedName);
           setProjectFiles(newFilesMap);
+
+          if (extractedPresets) {
+            setParameterSets(extractedPresets);
+            const count = Object.keys(extractedPresets).length;
+            showToast(`Profile aus ZIP geladen (${count} Profile)`);
+          } else {
+            setParameterSets({});
+            setActiveProfile(DESIGN_DEFAULTS_ID);
+          }
+
           handleRender(mainContent, newFilesMap, installedLibraries);
           return;
         }
@@ -226,17 +306,16 @@ export function App() {
       }
     }
 
-    // 2. Multi-file or Folder upload
+    // 2. Multi-file, Folder, or Single SCAD upload
     const newFilesMap: Record<string, string> = {};
     let mainFile: File | undefined = undefined;
+    let foundPresets: Record<string, Record<string, string>> | null = null;
 
     for (const f of files) {
       try {
         const content = await f.text();
-        // Extract clean relative path if webkitRelativePath exists
         let relPath = f.webkitRelativePath || f.name;
         if (f.webkitRelativePath && f.webkitRelativePath.includes('/')) {
-          // Strip top-level directory name
           relPath = f.webkitRelativePath.substring(f.webkitRelativePath.indexOf('/') + 1);
         }
         newFilesMap[relPath] = content;
@@ -246,12 +325,19 @@ export function App() {
             mainFile = f;
           }
         }
+
+        if (relPath.endsWith('.json')) {
+          const presets = tryParsePresetJson(content);
+          if (presets) {
+            foundPresets = presets;
+          }
+        }
       } catch (e) {
         console.error('Error reading file:', f.name, e);
       }
     }
 
-    if (!mainFile) mainFile = files[0];
+    if (!mainFile) mainFile = files.find((f) => f.name.endsWith('.scad')) || files[0];
     const mainRelPath = mainFile.webkitRelativePath
       ? mainFile.webkitRelativePath.substring(mainFile.webkitRelativePath.indexOf('/') + 1)
       : mainFile.name;
@@ -262,6 +348,15 @@ export function App() {
     setCode(mainContent);
     setProjectName(baseName);
     setProjectFiles(newFilesMap);
+
+    if (foundPresets) {
+      setParameterSets(foundPresets);
+      const count = Object.keys(foundPresets).length;
+      showToast(`Profile aus JSON geladen (${count} Profile)`);
+    } else {
+      setParameterSets({});
+      setActiveProfile(DESIGN_DEFAULTS_ID);
+    }
 
     handleRender(mainContent, newFilesMap, installedLibraries);
   };
@@ -383,11 +478,11 @@ export function App() {
         }
       }}
     >
-      {/* Hidden file input for opening .scad projects or .zip archives (Google Drive friendly) */}
+      {/* Hidden file input for opening .scad projects, .zip archives, or .json presets */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".scad,.zip,application/zip,text/plain"
+        accept=".scad,.json,.zip,application/zip,text/plain"
         multiple
         onChange={handleFileInputChange}
         className="hidden"
@@ -402,11 +497,19 @@ export function App() {
         className="hidden"
       />
 
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-amber-500/50 text-amber-300 px-4 py-2 rounded-2xl shadow-2xl flex items-center gap-2 text-xs backdrop-blur-md animate-fade-in">
+          <BookmarkCheck className="w-4 h-4 text-amber-400" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
       {/* Drag & Drop Overlay */}
       {isDraggingOver && (
         <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-sm border-2 border-dashed border-amber-400 flex flex-col items-center justify-center gap-3 p-6 pointer-events-none">
           <UploadCloud className="w-16 h-16 text-amber-400 animate-bounce" />
-          <div className="text-lg font-bold text-slate-100">.scad oder .zip hier ablegen</div>
+          <div className="text-lg font-bold text-slate-100">.scad, .zip oder .json hier ablegen</div>
           <div className="text-xs text-slate-400">
             Wird sofort geöffnet, entpackt und gerendert
           </div>
@@ -509,8 +612,13 @@ export function App() {
           <div className="h-full w-full">
             <Customizer
               code={code}
+              projectName={projectName}
               onCodeChange={setCode}
               onRender={() => handleRender()}
+              parameterSets={parameterSets}
+              onParameterSetsChange={setParameterSets}
+              activeProfile={activeProfile}
+              onActiveProfileChange={setActiveProfile}
             />
           </div>
         )}
@@ -588,6 +696,8 @@ export function App() {
           setCode(tmpl.code);
           setProjectName(tmpl.name.replace(/\s+/g, ''));
           setProjectFiles({});
+          setParameterSets({});
+          setActiveProfile(DESIGN_DEFAULTS_ID);
           handleRender(tmpl.code, {});
         }}
         onNewProject={() => {
@@ -595,6 +705,8 @@ export function App() {
           setCode(defaultCode);
           setProjectName('NeuesProjekt');
           setProjectFiles({});
+          setParameterSets({});
+          setActiveProfile(DESIGN_DEFAULTS_ID);
           handleRender(defaultCode, {});
         }}
         onOpenFileClick={() => fileInputRef.current?.click()}
