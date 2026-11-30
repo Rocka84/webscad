@@ -19,8 +19,13 @@
   - 2-Finger-Verschiebung (Pan).
   - Schnellansichten: **ISO**, **OBEN**, **VORN**, **SEITE** und automatische Modellzentrierung.
   - Umschaltbares Druckbett-Raster (XY-Ebene) und Drahtgitter/Kanten-Modus.
-- **🎛️ Parametrischer Touch-Customizer**:
-  - Parst OpenSCAD-Kommentare wie `breite = 40; // [10:100]` automatisch in Daumen-Schieberegler, Toggles und Dropdown-Menüs.
+- **🎛️ Parametrischer Touch-Customizer mit OpenSCAD-Profilen (JSON)**:
+  - Voll kompatibel zu OpenSCADs `parameterSets`-JSON-Schema (`<datei>.json`).
+  - **"Design Defaults"**: Setzt alle Variablen mit einem Klick auf die ursprünglichen Quellcode-Werte zurück.
+  - **Profile erstellen & speichern**: Beliebig viele Presets direkt in der WebSCAD-Oberfläche anlegen, bearbeiten oder löschen.
+  - **Automatischer JSON-Import**: Wird beim Öffnen einer `.scad`-Datei (oder in einem ZIP) eine dazugehörige `.json`-Datei gefunden, liest WebSCAD alle Profile sofort automatisch ein.
+  - **Export / Import**: 1-Klick-Download und -Upload von OpenSCAD-kompatiblen JSON-Dateien.
+  - Parst OpenSCAD-Gruppen (`/* [Gruppe] */`) und ignoriert interne Variablen unter `/* [Hidden] */`.
 - **📚 Dynamisches Bibliotheks-System**:
   - Keine festen Bibliotheken im Code: Beliebige OpenSCAD-Bibliotheken können dynamisch geladen werden.
   - Erkennt fehlende Includes (wie `include <Chamfers-for-OpenSCAD/Chamfer.scad>`) und lädt sie mit einem Klick über das weltweite jsDelivr-CDN direkt von GitHub nach.
