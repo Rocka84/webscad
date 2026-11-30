@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Sliders,
   RefreshCw,
@@ -10,20 +10,15 @@ import {
   Upload,
   ChevronDown,
   ChevronRight,
-  Check
+  Check,
+  Search,
+  X,
+  RotateCcw,
+  Loader2,
+  FileJson,
+  ChevronsUpDown
 } from 'lucide-react';
-
-export interface ParamDefinition {
-  name: string;
-  value: number | string | boolean;
-  type: 'slider' | 'number' | 'boolean' | 'select' | 'text';
-  min?: number;
-  max?: number;
-  step?: number;
-  options?: string[];
-  group?: string;
-  rawLine: string;
-}
+import { OpenScadParamSchema } from '../services/openscad';
 
 export interface OpenScadPresetJson {
   fileFormatVersion: string;
@@ -31,254 +26,249 @@ export interface OpenScadPresetJson {
 }
 
 interface CustomizerProps {
-  code: string;
+  paramDefs: OpenScadParamSchema[];
+  isLoadingParams: boolean;
   projectName: string;
-  onCodeChange: (newCode: string) => void;
-  onRender: () => void;
+  companionJsonPath?: string;
+  onRender: (overrideParamValues?: Record<string, string>) => void;
   parameterSets: Record<string, Record<string, string>>;
   onParameterSetsChange: (newSets: Record<string, Record<string, string>>) => void;
   activeProfile: string;
   onActiveProfileChange: (profileName: string) => void;
+  activeParamValues: Record<string, string>;
+  onActiveParamValuesChange: (values: Record<string, string>, triggerRender?: boolean) => void;
 }
 
 export const DESIGN_DEFAULTS_ID = '__design_defaults__';
 
 /**
- * Parses OpenSCAD code for customizer variables, comments, and /* [Group] * / headers.
- * Respects /* [Hidden] * / to hide internal variables.
+ * Serializes a JS value into OpenSCAD parameterSet JSON string format
  */
-export function parseCustomizerParams(code: string): {
-  params: ParamDefinition[];
-  groups: string[];
-  initialDefaults: Record<string, string>;
-} {
-  const params: ParamDefinition[] = [];
-  const groupsSet = new Set<string>();
-  const initialDefaults: Record<string, string> = {};
-
-  const lines = code.split('\n');
-  let currentGroup = 'Allgemein';
-  let isHiddenGroup = false;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    // Check for OpenSCAD Customizer group headers: /* [Group Name] */ or [Group Name]
-    const groupMatch = trimmed.match(/^\/\*\s*\[([^\]]+)\]\s*\*\/$/i) || trimmed.match(/^\[([^\]]+)\]$/);
-    if (groupMatch) {
-      const gName = groupMatch[1].trim();
-      if (gName.toLowerCase() === 'hidden') {
-        isHiddenGroup = true;
-      } else {
-        isHiddenGroup = false;
-        currentGroup = gName;
-        groupsSet.add(gName);
-      }
-      continue;
-    }
-
-    if (isHiddenGroup) continue;
-    if (trimmed.startsWith('//') || !trimmed.includes('=')) continue;
-
-    // Match patterns like: name = value; // [min:max:step] or // [option1, option2]
-    const match = trimmed.match(/^([a-zA-Z0-9_$]+)\s*=\s*([^;]+);(?:\s*\/\/\s*(\[.*\]))?/);
-    if (!match) continue;
-
-    const [, name, rawVal, commentHint] = match;
-    const cleanVal = rawVal.trim();
-
-    // Save initial raw value for Design Defaults
-    initialDefaults[name] = cleanVal.replace(/^["']|["']$/g, '');
-
-    if (commentHint) {
-      const hintContent = commentHint.slice(1, -1).trim();
-
-      // Range hint: [min:max] or [min:step:max]
-      if (hintContent.includes(':')) {
-        const parts = hintContent.split(':').map((s) => parseFloat(s.trim()));
-        let min = 0;
-        let step = 1;
-        let max = 100;
-
-        if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-          min = parts[0];
-          max = parts[1];
-          step = (max - min) / 100;
-        } else if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
-          min = parts[0];
-          step = parts[1];
-          max = parts[2];
-        }
-
-        const numVal = parseFloat(cleanVal) || min;
-        params.push({
-          name,
-          value: numVal,
-          type: 'slider',
-          min,
-          max,
-          step,
-          group: currentGroup,
-          rawLine: line
-        });
-        groupsSet.add(currentGroup);
-        continue;
-      }
-
-      // Choice hint: [a, b, c]
-      if (hintContent.includes(',')) {
-        const options = hintContent.split(',').map((s) => s.trim().replace(/^["']|["']$/g, ''));
-        params.push({
-          name,
-          value: cleanVal.replace(/^["']|["']$/g, ''),
-          type: 'select',
-          options,
-          group: currentGroup,
-          rawLine: line
-        });
-        groupsSet.add(currentGroup);
-        continue;
-      }
-    }
-
-    // Boolean
-    if (cleanVal === 'true' || cleanVal === 'false') {
-      params.push({
-        name,
-        value: cleanVal === 'true',
-        type: 'boolean',
-        group: currentGroup,
-        rawLine: line
-      });
-      groupsSet.add(currentGroup);
-      continue;
-    }
-
-    // Plain Number
-    const parsedNum = Number(cleanVal);
-    if (!isNaN(parsedNum)) {
-      params.push({
-        name,
-        value: parsedNum,
-        type: 'number',
-        group: currentGroup,
-        rawLine: line
-      });
-      groupsSet.add(currentGroup);
-      continue;
-    }
+export function serializeParamValue(param: OpenScadParamSchema, val: unknown): string {
+  if (param.type === 'boolean') {
+    return val ? 'true' : 'false';
   }
-
-  return {
-    params,
-    groups: Array.from(groupsSet),
-    initialDefaults
-  };
+  if (param.type === 'number' && Array.isArray(val)) {
+    return `[${val.join(', ')}]`;
+  }
+  if (param.type === 'string') {
+    return String(val ?? '');
+  }
+  return String(val ?? 0);
 }
 
 /**
- * Applies a dictionary of parameter values to SCAD source code
+ * Computes the effective typed JS value for a parameter given active string overrides
  */
-export function applyParametersToCode(code: string, values: Record<string, string | number | boolean>): string {
-  let updatedCode = code;
-  for (const [name, rawVal] of Object.entries(values)) {
-    const valStr = String(rawVal).trim();
-    // Format appropriately: booleans and numbers raw, strings with quotes
-    const formatted =
-      valStr === 'true' ||
-      valStr === 'false' ||
-      (!isNaN(Number(valStr)) && !valStr.startsWith('0x') && valStr !== '') ||
-      valStr.startsWith('[') ||
-      valStr.startsWith('"')
-        ? valStr
-        : `"${valStr}"`;
-
-    const regex = new RegExp(`^(\\s*${name}\\s*=\\s*)[^;]+(;.*)$`, 'm');
-    updatedCode = updatedCode.replace(regex, `$1${formatted}$2`);
+export function parseEffectiveValue(
+  param: OpenScadParamSchema,
+  activeParamValues: Record<string, string>
+): number | string | boolean | number[] {
+  if (!(param.name in activeParamValues)) {
+    return param.initial;
   }
-  return updatedCode;
+
+  const raw = String(activeParamValues[param.name]);
+
+  if (param.type === 'boolean') {
+    return raw.trim() === 'true';
+  }
+
+  if (param.type === 'number' && Array.isArray(param.initial)) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === param.initial.length &&
+        parsed.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ) {
+        return parsed;
+      }
+    } catch {
+      // Fallback to initial vector below
+    }
+    return param.initial;
+  }
+
+  if (param.type === 'number') {
+    const n = Number(raw);
+    return !Number.isNaN(n) && raw.trim() !== '' ? n : (param.initial as number);
+  }
+
+  // String parameter: OpenSCAD JSON stores strings unquoted; strip outer quotes defensively if present
+  if (
+    raw.length >= 2 &&
+    raw.startsWith('"') &&
+    raw.endsWith('"') &&
+    !param.options?.some((o) => String(o.value) === raw)
+  ) {
+    return raw.slice(1, -1);
+  }
+  return raw;
+}
+
+/**
+ * Builds a complete OpenSCAD parameterSet map, preserving any legacy keys in existingSet
+ */
+function buildFullProfileSnapshot(
+  paramDefs: OpenScadParamSchema[],
+  activeParamValues: Record<string, string>,
+  existingSet?: Record<string, string>
+): Record<string, string> {
+  const snapshot: Record<string, string> = existingSet ? { ...existingSet } : {};
+  for (const param of paramDefs) {
+    if ((param.group || '').toLowerCase() === 'hidden') continue;
+    const effective = parseEffectiveValue(param, activeParamValues);
+    snapshot[param.name] = serializeParamValue(param, effective);
+  }
+  return snapshot;
 }
 
 export const Customizer: React.FC<CustomizerProps> = ({
-  code,
+  paramDefs,
+  isLoadingParams,
   projectName,
-  onCodeChange,
+  companionJsonPath,
   onRender,
   parameterSets,
   onParameterSetsChange,
   activeProfile,
-  onActiveProfileChange
+  onActiveProfileChange,
+  activeParamValues,
+  onActiveParamValuesChange
 }) => {
-  const { params, groups, initialDefaults } = parseCustomizerParams(code);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [newProfileName, setNewProfileName] = useState('');
   const [isCreatingProfile, setIsCreatingProfile] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [hasUnrenderedChanges, setHasUnrenderedChanges] = useState(false);
 
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
-  // Group params
-  const groupedParams: Record<string, ParamDefinition[]> = {};
-  for (const p of params) {
-    const g = p.group || 'Allgemein';
-    if (!groupedParams[g]) groupedParams[g] = [];
-    groupedParams[g].push(p);
-  }
+  // Filter out [Hidden] parameters defensively
+  const visibleParams = useMemo(
+    () => paramDefs.filter((p) => (p.group || '').toLowerCase() !== 'hidden'),
+    [paramDefs]
+  );
 
-  // Handle single param update from UI
-  const handleUpdate = (param: ParamDefinition, newVal: number | string | boolean) => {
-    const formattedVal =
-      typeof newVal === 'string' && param.type !== 'number' && param.type !== 'slider'
-        ? `"${newVal}"`
-        : String(newVal);
-
-    const regex = new RegExp(`^(\\s*${param.name}\\s*=\\s*)[^;]+(;.*)$`, 'm');
-    const newCode = code.replace(regex, `$1${formattedVal}$2`);
-    onCodeChange(newCode);
-
-    // If currently on a custom profile, update preset values in parameterSets as well
-    if (activeProfile !== DESIGN_DEFAULTS_ID && parameterSets[activeProfile]) {
-      const updatedSets = {
-        ...parameterSets,
-        [activeProfile]: {
-          ...parameterSets[activeProfile],
-          [param.name]: String(newVal)
-        }
-      };
-      onParameterSetsChange(updatedSets);
+  // Ordered unique groups
+  const groups = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const p of visibleParams) {
+      const g = p.group || 'Parameters';
+      if (!seen.has(g)) {
+        seen.add(g);
+        list.push(g);
+      }
     }
+    return list;
+  }, [visibleParams]);
+
+  // Reset collapsed groups whenever parameter schema changes for a file
+  useEffect(() => {
+    setHasUnrenderedChanges(false);
+    setSearchQuery('');
+    if (groups.length > 4) {
+      const initialCollapsed: Record<string, boolean> = {};
+      groups.forEach((g, idx) => {
+        if (idx > 0) initialCollapsed[g] = true;
+      });
+      setCollapsedGroups(initialCollapsed);
+    } else {
+      setCollapsedGroups({});
+    }
+  }, [paramDefs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Filtered & grouped parameters
+  const filteredGroupedParams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const grouped: Record<string, OpenScadParamSchema[]> = {};
+    for (const p of visibleParams) {
+      const g = p.group || 'Parameters';
+      if (
+        q &&
+        !p.name.toLowerCase().includes(q) &&
+        !(p.caption || '').toLowerCase().includes(q) &&
+        !g.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      if (!grouped[g]) grouped[g] = [];
+      grouped[g].push(p);
+    }
+    return grouped;
+  }, [visibleParams, searchQuery]);
+
+  // Determine whether current activeParamValues differs from the selected profile
+  const isProfileModified = useMemo(() => {
+    if (activeProfile === DESIGN_DEFAULTS_ID) return false;
+    const savedSet = parameterSets[activeProfile];
+    if (!savedSet) return false;
+    for (const p of visibleParams) {
+      const curStr = serializeParamValue(p, parseEffectiveValue(p, activeParamValues));
+      const savedHasKey = p.name in savedSet;
+      if (savedHasKey) {
+        const savedStr = serializeParamValue(p, parseEffectiveValue(p, savedSet));
+        if (curStr !== savedStr) return true;
+      } else if (p.name in activeParamValues) {
+        const defaultStr = serializeParamValue(p, p.initial);
+        if (curStr !== defaultStr) return true;
+      }
+    }
+    return false;
+  }, [activeProfile, parameterSets, visibleParams, activeParamValues]);
+
+  // Handle single param edit from UI (non-destructive: never edits .scad source!)
+  const handleParamChange = (param: OpenScadParamSchema, newVal: number | string | boolean | number[]) => {
+    const serialized = serializeParamValue(param, newVal);
+    const nextValues = {
+      ...activeParamValues,
+      [param.name]: serialized
+    };
+    setHasUnrenderedChanges(true);
+    onActiveParamValuesChange(nextValues, false);
+  };
+
+  // Reset single param back to Design Default
+  const handleResetParam = (param: OpenScadParamSchema) => {
+    const nextValues = { ...activeParamValues };
+    if (activeProfile === DESIGN_DEFAULTS_ID) {
+      delete nextValues[param.name];
+    } else {
+      nextValues[param.name] = serializeParamValue(param, param.initial);
+    }
+    setHasUnrenderedChanges(true);
+    onActiveParamValuesChange(nextValues, false);
   };
 
   // Switch Profile
   const handleSelectProfile = (profileName: string) => {
     onActiveProfileChange(profileName);
+    setHasUnrenderedChanges(false);
 
     if (profileName === DESIGN_DEFAULTS_ID) {
-      // Revert to original design defaults
-      const updatedCode = applyParametersToCode(code, initialDefaults);
-      onCodeChange(updatedCode);
+      onActiveParamValuesChange({}, true);
     } else if (parameterSets[profileName]) {
-      // Apply preset values
-      const updatedCode = applyParametersToCode(code, parameterSets[profileName]);
-      onCodeChange(updatedCode);
+      onActiveParamValuesChange({ ...parameterSets[profileName] }, true);
     }
   };
 
-  // Save current values to active profile
+  // Save current values into active profile
   const handleSaveProfile = () => {
     if (activeProfile === DESIGN_DEFAULTS_ID) {
       setIsCreatingProfile(true);
       return;
     }
 
-    const currentValues: Record<string, string> = {};
-    for (const p of params) {
-      currentValues[p.name] = String(p.value);
-    }
-
     const updated = {
       ...parameterSets,
-      [activeProfile]: currentValues
+      [activeProfile]: buildFullProfileSnapshot(
+        visibleParams,
+        activeParamValues,
+        parameterSets[activeProfile]
+      )
     };
     onParameterSetsChange(updated);
     setJustSaved(true);
@@ -290,17 +280,14 @@ export const Customizer: React.FC<CustomizerProps> = ({
     const name = newProfileName.trim();
     if (!name) return;
 
-    const currentValues: Record<string, string> = {};
-    for (const p of params) {
-      currentValues[p.name] = String(p.value);
-    }
-
+    const snapshot = buildFullProfileSnapshot(visibleParams, activeParamValues);
     const updated = {
       ...parameterSets,
-      [name]: currentValues
+      [name]: snapshot
     };
     onParameterSetsChange(updated);
     onActiveProfileChange(name);
+    onActiveParamValuesChange(snapshot, false);
     setNewProfileName('');
     setIsCreatingProfile(false);
   };
@@ -323,7 +310,6 @@ export const Customizer: React.FC<CustomizerProps> = ({
       parameterSets: { ...parameterSets }
     };
 
-    // If current values exist and not in sets, optionally save active
     const jsonStr = JSON.stringify(exportData, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -351,7 +337,9 @@ export const Customizer: React.FC<CustomizerProps> = ({
           onParameterSetsChange(merged);
           const firstKey = Object.keys(parsed.parameterSets)[0];
           if (firstKey) {
-            handleSelectProfile(firstKey);
+            onActiveProfileChange(firstKey);
+            setHasUnrenderedChanges(false);
+            onActiveParamValuesChange({ ...merged[firstKey] }, true);
           }
         } else {
           alert('Ungültiges OpenSCAD Customizer JSON Format.');
@@ -368,10 +356,34 @@ export const Customizer: React.FC<CustomizerProps> = ({
     setCollapsedGroups((prev) => ({ ...prev, [g]: !prev[g] }));
   };
 
+  const allCollapsed = groups.length > 0 && groups.every((g) => Boolean(collapsedGroups[g]));
+  const toggleAllGroups = () => {
+    if (allCollapsed) {
+      setCollapsedGroups({});
+    } else {
+      const next: Record<string, boolean> = {};
+      groups.forEach((g) => {
+        next[g] = true;
+      });
+      setCollapsedGroups(next);
+    }
+  };
+
   const profileKeys = Object.keys(parameterSets);
+  const modifiedCount = useMemo(() => {
+    let count = 0;
+    for (const p of visibleParams) {
+      if (p.name in activeParamValues) {
+        const cur = serializeParamValue(p, parseEffectiveValue(p, activeParamValues));
+        const def = serializeParamValue(p, p.initial);
+        if (cur !== def) count++;
+      }
+    }
+    return count;
+  }, [visibleParams, activeParamValues]);
 
   return (
-    <div className="flex flex-col h-full bg-slate-900 overflow-y-auto p-4 gap-4">
+    <div className="flex flex-col h-full bg-slate-900 overflow-y-auto p-3 sm:p-4 gap-3">
       {/* Hidden file input for importing JSON presets */}
       <input
         ref={jsonInputRef}
@@ -382,40 +394,69 @@ export const Customizer: React.FC<CustomizerProps> = ({
       />
 
       {/* Customizer Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-slate-800 shrink-0">
-        <div className="flex items-center gap-2 text-amber-400 font-semibold text-sm">
-          <Sliders className="w-4 h-4" />
-          <span>Parametrischer Customizer</span>
+      <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sliders className="w-4 h-4 text-amber-400 shrink-0" />
+          <span className="text-amber-400 font-semibold text-sm truncate">Customizer</span>
+          {visibleParams.length > 0 && (
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700/70 shrink-0">
+              {visibleParams.length}
+            </span>
+          )}
+          {modifiedCount > 0 && (
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0">
+              {modifiedCount} aktiv
+            </span>
+          )}
         </div>
         <button
-          onClick={onRender}
-          className="px-3 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs rounded-lg border border-amber-500/40 flex items-center gap-1.5 active:scale-95 transition-transform font-medium"
+          onClick={() => {
+            setHasUnrenderedChanges(false);
+            onRender(activeParamValues);
+          }}
+          className={`px-3 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-semibold shrink-0 ${
+            hasUnrenderedChanges
+              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+              : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40'
+          }`}
         >
-          <RefreshCw className="w-3.5 h-3.5" />
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingParams ? 'animate-spin' : ''}`} />
           <span>Neu Rendern</span>
         </button>
       </div>
 
       {/* Profile / Preset Toolbar (OpenSCAD Compatible) */}
       <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col gap-2.5 shadow-sm shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-slate-300 font-medium text-xs">
-            <Bookmark className="w-3.5 h-3.5 text-amber-400" />
-            <span>Profile (Presets)</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-slate-300 font-medium text-xs min-w-0">
+            <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Profile</span>
+            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-400">
+              {profileKeys.length}
+            </span>
+            {companionJsonPath && (
+              <span
+                title={`Geladen aus: ${companionJsonPath}`}
+                className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20 truncate max-w-[190px]"
+              >
+                <FileJson className="w-3 h-3 shrink-0" />
+                <span className="truncate">{companionJsonPath}</span>
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               onClick={() => jsonInputRef.current?.click()}
               title="JSON-Profile importieren"
-              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded transition-colors text-[11px] flex items-center gap-1"
+              className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
             >
               <Upload className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={handleExportJson}
               title="Profile als JSON exportieren (OpenSCAD kompatibel)"
-              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded transition-colors text-[11px] flex items-center gap-1"
+              className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -427,7 +468,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
           <select
             value={activeProfile}
             onChange={(e) => handleSelectProfile(e.target.value)}
-            className="flex-1 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-amber-500 font-medium truncate"
+            className="flex-1 min-w-0 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-xl px-2.5 py-2 focus:outline-none focus:border-amber-500 font-medium truncate"
           >
             <option value={DESIGN_DEFAULTS_ID}>Design Defaults</option>
             {profileKeys.map((name) => (
@@ -440,10 +481,10 @@ export const Customizer: React.FC<CustomizerProps> = ({
           {/* New Profile Button */}
           <button
             onClick={() => setIsCreatingProfile(true)}
-            title="Neues Profil erstellen"
-            className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-400 rounded-xl active:scale-95 transition-transform"
+            title="Neues Profil aus aktuellen Werten erstellen"
+            className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-400 rounded-xl active:scale-95 transition-transform shrink-0"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
           </button>
 
           {/* Save Profile Button */}
@@ -451,13 +492,15 @@ export const Customizer: React.FC<CustomizerProps> = ({
             <button
               onClick={handleSaveProfile}
               title="Aktuelle Werte im Profil speichern"
-              className={`p-2 rounded-xl transition-all active:scale-95 ${
+              className={`p-2 rounded-xl transition-all active:scale-95 shrink-0 ${
                 justSaved
                   ? 'bg-emerald-500/20 text-emerald-400'
+                  : isProfileModified
+                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
               }`}
             >
-              {justSaved ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+              {justSaved ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
             </button>
           )}
 
@@ -466,9 +509,9 @@ export const Customizer: React.FC<CustomizerProps> = ({
             <button
               onClick={handleDeleteProfile}
               title="Profil löschen"
-              className="p-2 bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 rounded-xl active:scale-95 transition-transform"
+              className="p-2 bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 rounded-xl active:scale-95 transition-transform shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -483,12 +526,12 @@ export const Customizer: React.FC<CustomizerProps> = ({
               onChange={(e) => setNewProfileName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleCreateProfile()}
               autoFocus
-              className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-slate-200 text-xs focus:outline-none focus:border-amber-500"
+              className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-xs focus:outline-none focus:border-amber-500"
             />
             <button
               onClick={handleCreateProfile}
               disabled={!newProfileName.trim()}
-              className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 text-slate-950 font-bold rounded-xl text-xs transition-colors"
+              className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 text-slate-950 font-bold rounded-xl text-xs transition-colors shrink-0"
             >
               Speichern
             </button>
@@ -497,7 +540,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
                 setIsCreatingProfile(false);
                 setNewProfileName('');
               }}
-              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-xl text-xs"
+              className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-xl text-xs shrink-0"
             >
               Abbrechen
             </button>
@@ -505,8 +548,50 @@ export const Customizer: React.FC<CustomizerProps> = ({
         )}
       </div>
 
+      {/* Parameter Search & Expand/Collapse Bar */}
+      {visibleParams.length > 8 && (
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Parameter suchen..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full bg-slate-950/80 text-xs text-slate-100 pl-8 pr-7 py-2 rounded-xl border border-slate-800 focus:outline-none focus:border-amber-500"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          {groups.length > 1 && (
+            <button
+              type="button"
+              onClick={toggleAllGroups}
+              title={allCollapsed ? 'Alle Gruppen aufklappen' : 'Alle Gruppen zuklappen'}
+              className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs flex items-center gap-1 shrink-0 transition-colors"
+            >
+              <ChevronsUpDown className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {allCollapsed ? 'Alle öffnen' : 'Alle schließen'}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Parameter List */}
-      {params.length === 0 ? (
+      {isLoadingParams && visibleParams.length === 0 ? (
+        <div className="text-center py-12 text-slate-400 text-xs flex flex-col items-center gap-3">
+          <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
+          <span>Lese OpenSCAD Customizer-Parameter ein...</span>
+        </div>
+      ) : visibleParams.length === 0 ? (
         <div className="text-center py-12 text-slate-400 text-xs flex flex-col items-center gap-3">
           <Sliders className="w-8 h-8 text-slate-600" />
           <p>Keine anpassbaren Parameter gefunden.</p>
@@ -515,10 +600,16 @@ export const Customizer: React.FC<CustomizerProps> = ({
             <code className="text-amber-400">part = "box"; // [box, lid]</code> hinzu.
           </p>
         </div>
+      ) : Object.keys(filteredGroupedParams).length === 0 ? (
+        <div className="text-center py-10 text-slate-500 text-xs flex flex-col items-center gap-2">
+          <Search className="w-6 h-6 opacity-40" />
+          <span>Keine Parameter passend zu „{searchQuery}“ gefunden.</span>
+        </div>
       ) : (
-        <div className="flex flex-col gap-4">
-          {Object.entries(groupedParams).map(([groupName, groupParamList]) => {
-            const isCollapsed = Boolean(collapsedGroups[groupName]);
+        <div className="flex flex-col gap-3 pb-4">
+          {Object.entries(filteredGroupedParams).map(([groupName, groupParamList]) => {
+            // Auto-expand when actively searching
+            const isCollapsed = searchQuery.trim() ? false : Boolean(collapsedGroups[groupName]);
 
             return (
               <div
@@ -531,10 +622,10 @@ export const Customizer: React.FC<CustomizerProps> = ({
                   onClick={() => toggleGroup(groupName)}
                   className="w-full px-3.5 py-2.5 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between text-left hover:bg-slate-800/50 transition-colors"
                 >
-                  <span className="font-semibold text-xs text-slate-300 font-mono tracking-wide">
+                  <span className="font-semibold text-xs text-slate-300 font-mono tracking-wide truncate pr-2">
                     {groupName}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[10px] text-slate-500 font-mono">
                       {groupParamList.length} Parameter
                     </span>
@@ -548,71 +639,206 @@ export const Customizer: React.FC<CustomizerProps> = ({
 
                 {/* Group Content */}
                 {!isCollapsed && (
-                  <div className="p-3 flex flex-col gap-3">
-                    {groupParamList.map((param) => (
-                      <div
-                        key={param.name}
-                        className="bg-slate-900/60 p-3 rounded-xl border border-slate-800/80 flex flex-col gap-2"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-xs font-medium text-slate-300">
-                            {param.name}
-                          </span>
-                          <span className="font-mono text-xs text-amber-400 font-bold">
-                            {String(param.value)}
-                          </span>
-                        </div>
+                  <div className="p-2.5 sm:p-3 flex flex-col gap-2.5">
+                    {groupParamList.map((param) => {
+                      const effectiveVal = parseEffectiveValue(param, activeParamValues);
+                      const serializedCurrent = serializeParamValue(param, effectiveVal);
+                      const serializedDefault = serializeParamValue(param, param.initial);
+                      const isModified =
+                        param.name in activeParamValues && serializedCurrent !== serializedDefault;
 
-                        {param.type === 'slider' && (
-                          <div className="flex items-center gap-3">
+                      const hasOptions = Boolean(param.options && param.options.length > 0);
+                      const isVector =
+                        param.type === 'number' &&
+                        Array.isArray(param.initial) &&
+                        param.initial.every((x) => typeof x === 'number');
+                      const isRangeSlider =
+                        !hasOptions &&
+                        !isVector &&
+                        param.type === 'number' &&
+                        param.min !== undefined &&
+                        param.max !== undefined;
+
+                      return (
+                        <div
+                          key={param.name}
+                          className={`bg-slate-900/70 p-3 rounded-xl border flex flex-col gap-2 ${
+                            isModified ? 'border-cyan-500/40' : 'border-slate-800/80'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono text-xs font-medium text-slate-200 break-all">
+                                  {param.name}
+                                </span>
+                                {isModified && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResetParam(param)}
+                                    title={`Auf Standard zurücksetzen (${serializedDefault})`}
+                                    className="p-0.5 text-cyan-400 hover:text-amber-300 rounded transition-colors"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                              {param.caption && (
+                                <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                                  {param.caption}
+                                </p>
+                              )}
+                            </div>
+                            <span className="font-mono text-[11px] text-amber-400 font-bold shrink-0 max-w-[45%] truncate">
+                              {serializedCurrent}
+                            </span>
+                          </div>
+
+                          {/* 1. Dropdown Options (string or numeric options) */}
+                          {hasOptions && (
+                            <select
+                              value={String(effectiveVal)}
+                              onChange={(e) => {
+                                const valStr = e.target.value;
+                                if (param.type === 'number') {
+                                  const num = Number(valStr);
+                                  handleParamChange(param, Number.isNaN(num) ? valStr : num);
+                                } else {
+                                  handleParamChange(param, valStr);
+                                }
+                              }}
+                              className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
+                            >
+                              {!param.options!.some(
+                                (o) => String(o.value) === String(effectiveVal)
+                              ) && (
+                                <option value={String(effectiveVal)}>{String(effectiveVal)}</option>
+                              )}
+                              {param.options!.map((opt) => (
+                                <option key={`${opt.name}_${opt.value}`} value={String(opt.value)}>
+                                  {opt.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          {/* 2. Boolean Checkbox */}
+                          {!hasOptions && param.type === 'boolean' && (
+                            <label className="flex items-center gap-2.5 cursor-pointer py-0.5">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(effectiveVal)}
+                                onChange={(e) => handleParamChange(param, e.target.checked)}
+                                className="w-4 h-4 accent-amber-500 rounded bg-slate-800 border-slate-700"
+                              />
+                              <span className="text-xs text-slate-400">
+                                {effectiveVal ? 'Aktiviert (true)' : 'Deaktiviert (false)'}
+                              </span>
+                            </label>
+                          )}
+
+                          {/* 3. Numeric Vector [x, y, ...] */}
+                          {!hasOptions && isVector && Array.isArray(effectiveVal) && (
+                            <div
+                              className={`grid gap-2 ${
+                                effectiveVal.length === 2
+                                  ? 'grid-cols-2'
+                                  : effectiveVal.length === 3
+                                  ? 'grid-cols-3'
+                                  : 'grid-cols-2 sm:grid-cols-4'
+                              }`}
+                            >
+                              {effectiveVal.map((itemVal, idx) => (
+                                <div key={idx} className="flex flex-col gap-0.5">
+                                  <span className="text-[10px] font-mono text-slate-500">
+                                    [{idx}]
+                                  </span>
+                                  <input
+                                    type="number"
+                                    value={itemVal}
+                                    min={param.min}
+                                    max={param.max}
+                                    step={param.step ?? 'any'}
+                                    onChange={(e) => {
+                                      const parsed = parseFloat(e.target.value);
+                                      if (!Number.isNaN(parsed)) {
+                                        const nextVec = [...effectiveVal];
+                                        nextVec[idx] = parsed;
+                                        handleParamChange(param, nextVec);
+                                      }
+                                    }}
+                                    className="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-amber-500 font-mono"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* 4. Range Slider + Numeric Box */}
+                          {isRangeSlider && (
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="range"
+                                min={param.min}
+                                max={param.max}
+                                step={param.step ?? 1}
+                                value={Number(effectiveVal)}
+                                onChange={(e) => {
+                                  const parsed = parseFloat(e.target.value);
+                                  if (!Number.isNaN(parsed)) {
+                                    handleParamChange(param, parsed);
+                                  }
+                                }}
+                                className="flex-1 accent-amber-500 h-2 bg-slate-700 rounded-lg cursor-pointer"
+                              />
+                              <input
+                                type="number"
+                                min={param.min}
+                                max={param.max}
+                                step={param.step ?? 'any'}
+                                value={Number(effectiveVal)}
+                                onChange={(e) => {
+                                  const parsed = parseFloat(e.target.value);
+                                  if (!Number.isNaN(parsed)) {
+                                    handleParamChange(param, parsed);
+                                  }
+                                }}
+                                className="w-20 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none focus:border-amber-500 font-mono shrink-0"
+                              />
+                            </div>
+                          )}
+
+                          {/* 5. Plain Scalar Number */}
+                          {!hasOptions && !isVector && !isRangeSlider && param.type === 'number' && (
                             <input
-                              type="range"
+                              type="number"
                               min={param.min}
                               max={param.max}
-                              step={param.step || 1}
-                              value={Number(param.value)}
-                              onChange={(e) => handleUpdate(param, parseFloat(e.target.value))}
-                              className="flex-1 accent-amber-500 h-2 bg-slate-700 rounded-lg cursor-pointer"
+                              step={param.step ?? 'any'}
+                              value={Number(effectiveVal)}
+                              onChange={(e) => {
+                                const parsed = parseFloat(e.target.value);
+                                if (!Number.isNaN(parsed)) {
+                                  handleParamChange(param, parsed);
+                                }
+                              }}
+                              className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
                             />
-                          </div>
-                        )}
+                          )}
 
-                        {param.type === 'boolean' && (
-                          <label className="flex items-center gap-2 cursor-pointer mt-0.5">
+                          {/* 6. Freeform Text String */}
+                          {!hasOptions && param.type === 'string' && (
                             <input
-                              type="checkbox"
-                              checked={Boolean(param.value)}
-                              onChange={(e) => handleUpdate(param, e.target.checked)}
-                              className="w-4 h-4 accent-amber-500 rounded bg-slate-800 border-slate-700"
+                              type="text"
+                              maxLength={param.maxLength}
+                              value={String(effectiveVal)}
+                              onChange={(e) => handleParamChange(param, e.target.value)}
+                              className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
                             />
-                            <span className="text-xs text-slate-400">Aktivieren / Deaktivieren</span>
-                          </label>
-                        )}
-
-                        {param.type === 'select' && (
-                          <select
-                            value={String(param.value)}
-                            onChange={(e) => handleUpdate(param, e.target.value)}
-                            className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-amber-500 font-mono"
-                          >
-                            {param.options?.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {param.type === 'number' && (
-                          <input
-                            type="number"
-                            value={Number(param.value)}
-                            onChange={(e) => handleUpdate(param, parseFloat(e.target.value))}
-                            className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-amber-500 font-mono"
-                          />
-                        )}
-                      </div>
-                    ))}
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -13,6 +13,7 @@ import {
   Upload,
   ArrowRight
 } from 'lucide-react';
+import { findCompanionPresetJson } from '../services/projectUtils';
 
 interface ProjectFilesModalProps {
   isOpen: boolean;
@@ -54,6 +55,14 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
       const name = lastSlash >= 0 ? path.substring(lastSlash + 1) : path;
       const sizeKb = (content.length / 1024).toFixed(1);
 
+      let profileCount = 0;
+      if (isScad) {
+        const companion = findCompanionPresetJson(path, projectFiles);
+        if (companion) {
+          profileCount = Object.keys(companion.parameterSets).length;
+        }
+      }
+
       return {
         path,
         dir,
@@ -63,6 +72,8 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
         isScad,
         isJson,
         isStl,
+        isTopLevel: !dir,
+        profileCount,
         content
       };
     });
@@ -92,9 +103,12 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
         // Active file first
         if (a.path === activeFilePath) return -1;
         if (b.path === activeFilePath) return 1;
-        // Then SCAD files
+        // Then SCAD files before other files
         if (a.isScad && !b.isScad) return -1;
         if (!a.isScad && b.isScad) return 1;
+        // Top-level files before subfolder files
+        if (a.isTopLevel && !b.isTopLevel) return -1;
+        if (!a.isTopLevel && b.isTopLevel) return 1;
         // Then alphabetically
         return a.path.localeCompare(b.path);
       });
@@ -276,8 +290,13 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
                           {file.name}
                         </span>
                       </div>
-                      <div className="text-[10px] text-slate-500 font-mono">
-                        {file.sizeKb} KB
+                      <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono">
+                        <span>{file.sizeKb} KB</span>
+                        {file.profileCount > 0 && (
+                          <span className="text-purple-300 bg-purple-500/15 border border-purple-500/30 px-1.5 py-0.2 rounded">
+                            🎛️ {file.profileCount} Profile
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

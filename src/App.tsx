@@ -2,16 +2,23 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import JSZip from 'jszip';
 import { Viewport3D } from './components/Viewport3D';
 import { CodeEditor } from './components/CodeEditor';
-import { Customizer, DESIGN_DEFAULTS_ID, OpenScadPresetJson } from './components/Customizer';
+import { Customizer, DESIGN_DEFAULTS_ID } from './components/Customizer';
 import { Header } from './components/Header';
 import { ConsoleDrawer } from './components/ConsoleDrawer';
 import { TemplatesModal } from './components/TemplatesModal';
 import { LibrariesModal } from './components/LibrariesModal';
 import { ProjectFilesModal } from './components/ProjectFilesModal';
 import { TEMPLATES, Template } from './data/templates';
-import { openscadService } from './services/openscad';
+import { openscadService, OpenScadParamSchema } from './services/openscad';
 import { libraryStorage, projectStorage } from './services/libraryStorage';
 import { libraryResolver } from './services/libraryResolver';
+import {
+  isSupportedProjectFile,
+  pickDefaultScadPath,
+  tryParsePresetJson,
+  findCompanionPresetJson,
+  stripCommonRootFolder
+} from './services/projectUtils';
 import {
   Code2,
   Box,
@@ -24,11 +31,18 @@ import {
   Loader2,
   BookmarkCheck,
   ChevronDown,
-  FileCode,
-  FolderTree
+  FileCode
 } from 'lucide-react';
 
 type ViewMode = 'split' | 'code' | '3d' | 'customizer';
+
+interface QueuedRender {
+  code: string;
+  files: Record<string, string>;
+  libs: Record<string, string>;
+  mainPath: string;
+  paramValues: Record<string, string>;
+}
 
 export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
@@ -39,11 +53,16 @@ export function App() {
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
 
-  // Customizer Parameter Sets / Profiles (OpenSCAD JSON format)
+  // Native OpenSCAD Customizer Schema, Profiles & Active Overrides
+  const [paramDefs, setParamDefs] = useState<OpenScadParamSchema[]>([]);
+  const [isLoadingParams, setIsLoadingParams] = useState(false);
   const [parameterSets, setParameterSets] = useState<Record<string, Record<string, string>>>({});
   const [activeProfile, setActiveProfile] = useState<string>(DESIGN_DEFAULTS_ID);
+  const [activeParamValues, setActiveParamValues] = useState<Record<string, string>>({});
+  const [companionJsonPath, setCompanionJsonPath] = useState<string>('');
 
   const [isWasmReady, setIsWasmReady] = useState(openscadService.ready);
+  const [isStorageReady, setIsStorageReady] = useState(false);
   const [isRendering, setIsRendering] = useState(false);
   const [stdout, setStdout] = useState('');
   const [stderr, setStderr] = useState('');
@@ -61,13 +80,22 @@ export function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const paramSeqRef = useRef(0);
+  const extractDebounceRef = useRef<number | null>(null);
+  const isRenderingRef = useRef(false);
+  const pendingRenderRef = useRef<QueuedRender | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 3500);
   };
-
-  const [isStorageReady, setIsStorageReady] = useState(false);
 
   // Load persistent libraries from IndexedDB
   const refreshLibraries = useCallback(async () => {
@@ -81,7 +109,7 @@ export function App() {
     }
   }, []);
 
-  // Initialize both libraries and project files from IndexedDB
+  // Coordinated initialization from IndexedDB + LocalStorage (no race conditions)
   useEffect(() => {
     async function initStorage() {
       try {
@@ -90,19 +118,94 @@ export function App() {
           projectStorage.getAllFiles()
         ]);
         setInstalledLibraries(libs);
+
+        const savedCode =
+          localStorage.getItem('webscad_current_code') ||
+          localStorage.getItem('scadpocket_current_code');
+        const savedName =
+          localStorage.getItem('webscad_current_name') ||
+          localStorage.getItem('scadpocket_current_name');
+        const savedPresetsRaw = localStorage.getItem('webscad_current_presets');
+        const savedProfile = localStorage.getItem('webscad_current_profile');
+        const savedFilePath = localStorage.getItem('webscad_current_filepath');
+        const savedParamValuesRaw = localStorage.getItem('webscad_current_param_values');
+
+        let savedParamValues: Record<string, string> | null = null;
+        if (savedParamValuesRaw) {
+          try {
+            const parsed = JSON.parse(savedParamValuesRaw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              savedParamValues = parsed;
+            }
+          } catch {}
+        }
+
         if (files && Object.keys(files).length > 0) {
           setProjectFiles(files);
-          const savedFilePath = localStorage.getItem('webscad_current_filepath');
-          if (savedFilePath && files[savedFilePath]) {
-            setActiveFilePath(savedFilePath);
-          } else {
-            // Find main or first .scad file
-            const scadKeys = Object.keys(files).filter((k) => k.endsWith('.scad'));
-            const mainKey = scadKeys.find((k) => k.toLowerCase().endsWith('main.scad')) || scadKeys[0];
-            if (mainKey) {
-              setActiveFilePath(mainKey);
+
+          let resolvedPath = '';
+          if (savedFilePath && files[savedFilePath] !== undefined) {
+            resolvedPath = savedFilePath;
+          } else if (savedCode) {
+            const normalizedSaved = savedCode.replace(/\r\n/g, '\n');
+            const matchingEntry = Object.entries(files).find(
+              ([k, v]) =>
+                /\.scad$/i.test(k) && (v === savedCode || v.replace(/\r\n/g, '\n') === normalizedSaved)
+            );
+            if (matchingEntry) {
+              resolvedPath = matchingEntry[0];
             }
           }
+          if (!resolvedPath) {
+            resolvedPath = pickDefaultScadPath(files);
+          }
+
+          if (resolvedPath && files[resolvedPath] !== undefined) {
+            const resolvedCode = files[resolvedPath];
+            const isSameFile = savedFilePath === resolvedPath;
+            setActiveFilePath(resolvedPath);
+            setCode(resolvedCode);
+            setProjectName(
+              savedName || resolvedPath.split('/').pop()?.replace(/\.scad$/i, '') || 'Projekt'
+            );
+
+            const companion = findCompanionPresetJson(resolvedPath, files);
+            if (companion) {
+              setParameterSets(companion.parameterSets);
+              setCompanionJsonPath(companion.jsonPath);
+              if (
+                savedProfile &&
+                savedProfile !== DESIGN_DEFAULTS_ID &&
+                companion.parameterSets[savedProfile]
+              ) {
+                setActiveProfile(savedProfile);
+                setActiveParamValues(
+                  isSameFile && savedParamValues
+                    ? savedParamValues
+                    : { ...companion.parameterSets[savedProfile] }
+                );
+              } else {
+                setActiveProfile(DESIGN_DEFAULTS_ID);
+                setActiveParamValues(isSameFile && savedParamValues ? savedParamValues : {});
+              }
+            } else {
+              setCompanionJsonPath('');
+              setParameterSets({});
+              setActiveProfile(DESIGN_DEFAULTS_ID);
+              setActiveParamValues(isSameFile && savedParamValues ? savedParamValues : {});
+            }
+          }
+        } else {
+          // Standalone mode (no project folder loaded)
+          if (savedCode) setCode(savedCode);
+          if (savedName) setProjectName(savedName);
+          if (savedPresetsRaw) {
+            try {
+              setParameterSets(JSON.parse(savedPresetsRaw));
+            } catch {}
+          }
+          if (savedProfile) setActiveProfile(savedProfile);
+          if (savedParamValues) setActiveParamValues(savedParamValues);
         }
       } catch (e) {
         console.error('Failed to initialize storage from IndexedDB:', e);
@@ -113,45 +216,22 @@ export function App() {
     initStorage();
   }, []);
 
-  // Load saved state from LocalStorage
+  // Save state to LocalStorage once initial restoration has completed
   useEffect(() => {
-    try {
-      const savedCode =
-        localStorage.getItem('webscad_current_code') ||
-        localStorage.getItem('scadpocket_current_code');
-      const savedName =
-        localStorage.getItem('webscad_current_name') ||
-        localStorage.getItem('scadpocket_current_name');
-      const savedPresets = localStorage.getItem('webscad_current_presets');
-      const savedProfile = localStorage.getItem('webscad_current_profile');
-      const savedFilePath = localStorage.getItem('webscad_current_filepath');
-
-      if (savedCode) setCode(savedCode);
-      if (savedName) setProjectName(savedName);
-      if (savedFilePath) setActiveFilePath(savedFilePath);
-      if (savedPresets) {
-        try {
-          setParameterSets(JSON.parse(savedPresets));
-        } catch {}
-      }
-      if (savedProfile) setActiveProfile(savedProfile);
-    } catch {}
-  }, []);
-
-  // Save state to LocalStorage
-  useEffect(() => {
+    if (!isStorageReady) return;
     try {
       localStorage.setItem('webscad_current_code', code);
       localStorage.setItem('webscad_current_name', projectName);
       localStorage.setItem('webscad_current_presets', JSON.stringify(parameterSets));
       localStorage.setItem('webscad_current_profile', activeProfile);
+      localStorage.setItem('webscad_current_param_values', JSON.stringify(activeParamValues));
       if (activeFilePath) {
         localStorage.setItem('webscad_current_filepath', activeFilePath);
       } else {
         localStorage.removeItem('webscad_current_filepath');
       }
     } catch {}
-  }, [code, projectName, parameterSets, activeProfile, activeFilePath]);
+  }, [isStorageReady, code, projectName, parameterSets, activeProfile, activeParamValues, activeFilePath]);
 
   // WASM ready listener
   useEffect(() => {
@@ -171,24 +251,58 @@ export function App() {
     }
   };
 
-  // Update code and keep active project file in sync
-  const handleCodeChange = (newCode: string) => {
-    setCode(newCode);
-    if (activeFilePath) {
-      setProjectFiles((prev) => ({ ...prev, [activeFilePath]: newCode }));
-      projectStorage.saveFile(activeFilePath, newCode).catch(console.error);
-    }
-  };
+  // Native AST Parameter Schema extraction via OpenSCAD `-o .param`
+  const extractParamsForFile = useCallback(
+    async (
+      codeStr: string = code,
+      filesMap: Record<string, string> = projectFiles,
+      libsMap: Record<string, string> = installedLibraries,
+      mainPath: string = activeFilePath
+    ) => {
+      const seq = ++paramSeqRef.current;
+      setIsLoadingParams(true);
+      try {
+        const params = await openscadService.extractParams(
+          codeStr,
+          Object.keys(filesMap).length > 0 ? filesMap : undefined,
+          Object.keys(libsMap).length > 0 ? libsMap : undefined,
+          mainPath || undefined
+        );
+        if (seq === paramSeqRef.current) {
+          setParamDefs(params);
+        }
+      } catch (err) {
+        console.warn('Parameter extraction skipped/failed:', err);
+      } finally {
+        if (seq === paramSeqRef.current) {
+          setIsLoadingParams(false);
+        }
+      }
+    },
+    [code, projectFiles, installedLibraries, activeFilePath]
+  );
 
-  // Main Render Routine
+  // Main Render Routine with queue so rapid profile/file switches are never dropped
   const handleRender = useCallback(
     async (
       codeToRender: string = code,
       filesToPass: Record<string, string> = projectFiles,
       libsToPass: Record<string, string> = installedLibraries,
-      mainPath: string = activeFilePath
+      mainPath: string = activeFilePath,
+      paramValuesToPass: Record<string, string> = activeParamValues
     ) => {
-      if (isRendering) return;
+      if (isRenderingRef.current) {
+        pendingRenderRef.current = {
+          code: codeToRender,
+          files: filesToPass,
+          libs: libsToPass,
+          mainPath,
+          paramValues: paramValuesToPass
+        };
+        return;
+      }
+
+      isRenderingRef.current = true;
       setIsRendering(true);
       setStderr('');
 
@@ -199,7 +313,8 @@ export function App() {
           'manifold',
           Object.keys(filesToPass).length > 0 ? filesToPass : undefined,
           Object.keys(libsToPass).length > 0 ? libsToPass : undefined,
-          mainPath || undefined
+          mainPath || undefined,
+          Object.keys(paramValuesToPass).length > 0 ? paramValuesToPass : undefined
         );
         setStlBuffer(result.buffer);
         setStdout(result.stdout);
@@ -216,10 +331,73 @@ export function App() {
         setIsConsoleOpen(true);
         checkMissingInclude(errMsg);
       } finally {
+        isRenderingRef.current = false;
         setIsRendering(false);
+
+        const queued = pendingRenderRef.current;
+        if (queued) {
+          pendingRenderRef.current = null;
+          handleRender(queued.code, queued.files, queued.libs, queued.mainPath, queued.paramValues);
+        }
       }
     },
-    [code, projectFiles, installedLibraries, activeFilePath, isRendering]
+    [code, projectFiles, installedLibraries, activeFilePath, activeParamValues]
+  );
+
+  // Update code from CodeEditor, keep active project file in sync, and debounce schema re-extraction
+  const handleCodeChange = useCallback(
+    (newCode: string) => {
+      setCode(newCode);
+
+      let nextFiles = projectFiles;
+      if (activeFilePath) {
+        nextFiles = { ...projectFiles, [activeFilePath]: newCode };
+        setProjectFiles(nextFiles);
+        projectStorage.saveFile(activeFilePath, newCode).catch(console.error);
+      }
+
+      if (extractDebounceRef.current !== null) {
+        window.clearTimeout(extractDebounceRef.current);
+      }
+      extractDebounceRef.current = window.setTimeout(() => {
+        extractParamsForFile(newCode, nextFiles, installedLibraries, activeFilePath);
+      }, 600);
+    },
+    [activeFilePath, projectFiles, installedLibraries, extractParamsForFile]
+  );
+
+  // Persist parameterSets into companion JSON file inside projectFiles/IndexedDB when in a project
+  const handleParameterSetsChange = useCallback(
+    (newSets: Record<string, Record<string, string>>) => {
+      setParameterSets(newSets);
+
+      if (activeFilePath && Object.keys(projectFiles).length > 0) {
+        const targetJsonPath = companionJsonPath || activeFilePath.replace(/\.scad$/i, '.json');
+        const jsonStr = JSON.stringify(
+          {
+            fileFormatVersion: '1',
+            parameterSets: newSets
+          },
+          null,
+          2
+        );
+        setCompanionJsonPath(targetJsonPath);
+        setProjectFiles((prev) => ({ ...prev, [targetJsonPath]: jsonStr }));
+        projectStorage.saveFile(targetJsonPath, jsonStr).catch(console.error);
+      }
+    },
+    [activeFilePath, projectFiles, companionJsonPath]
+  );
+
+  // Update active Customizer parameter overrides (and optionally render immediately)
+  const handleActiveParamValuesChange = useCallback(
+    (values: Record<string, string>, triggerRender = false) => {
+      setActiveParamValues(values);
+      if (triggerRender) {
+        handleRender(code, projectFiles, installedLibraries, activeFilePath, values);
+      }
+    },
+    [code, projectFiles, installedLibraries, activeFilePath, handleRender]
   );
 
   const hasErrors = Boolean(
@@ -228,14 +406,25 @@ export function App() {
   );
   const hasWarnings = Boolean(stderr && /^WARNING:/im.test(stderr));
 
-  // Auto-render once WASM and persistent storage are ready
+  // Auto-render & extract Customizer parameters once WASM and persistent storage are ready
   const initialRenderDone = useRef(false);
   useEffect(() => {
     if (isWasmReady && isStorageReady && !initialRenderDone.current) {
       initialRenderDone.current = true;
-      handleRender(code, projectFiles, installedLibraries, activeFilePath);
+      handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
+      extractParamsForFile(code, projectFiles, installedLibraries, activeFilePath);
     }
-  }, [isWasmReady, isStorageReady, handleRender, code, projectFiles, installedLibraries, activeFilePath]);
+  }, [
+    isWasmReady,
+    isStorageReady,
+    handleRender,
+    extractParamsForFile,
+    code,
+    projectFiles,
+    installedLibraries,
+    activeFilePath,
+    activeParamValues
+  ]);
 
   // Handle Missing Include Dynamic Download
   const handleDownloadMissingInclude = async () => {
@@ -253,8 +442,9 @@ export function App() {
       const updatedLibs = await refreshLibraries();
       setMissingInclude(null);
 
-      // Re-render immediately with newly acquired library!
-      handleRender(code, projectFiles, updatedLibs);
+      // Re-render and re-extract parameters with newly acquired library
+      handleRender(code, projectFiles, updatedLibs, activeFilePath, activeParamValues);
+      extractParamsForFile(code, projectFiles, updatedLibs, activeFilePath);
     } catch (err: any) {
       alert(`Fehler beim Laden der Bibliothek: ${err.message}`);
     } finally {
@@ -262,32 +452,29 @@ export function App() {
     }
   };
 
-  // Helper to parse OpenSCAD customizer JSON
-  const tryParsePresetJson = (jsonString: string): Record<string, Record<string, string>> | null => {
-    try {
-      const data = JSON.parse(jsonString) as OpenScadPresetJson;
-      if (data && data.parameterSets && typeof data.parameterSets === 'object') {
-        return data.parameterSets;
-      }
-    } catch {}
-    return null;
-  };
-
   // Process selected or dropped files (supports .scad, .zip, .json, and folders)
   const processFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
-    // Check if only a JSON profile file was uploaded / dropped
+    // 0. Single JSON profile file uploaded / dropped
     if (files.length === 1 && files[0].name.endsWith('.json')) {
       try {
         const text = await files[0].text();
         const loaded = tryParsePresetJson(text);
         if (loaded) {
-          setParameterSets((prev) => ({ ...prev, ...loaded }));
+          const mergedSets = { ...parameterSets, ...loaded };
+          handleParameterSetsChange(mergedSets);
           const firstKey = Object.keys(loaded)[0];
-          if (firstKey) setActiveProfile(firstKey);
-          showToast(`Profile aus ${files[0].name} erfolgreich importiert!`);
+          if (firstKey) {
+            const firstVals = { ...loaded[firstKey] };
+            setActiveProfile(firstKey);
+            setActiveParamValues(firstVals);
+            handleRender(code, projectFiles, installedLibraries, activeFilePath, firstVals);
+          }
+          showToast(
+            `Profile aus ${files[0].name} geladen (${Object.keys(loaded).length} Profile)`
+          );
           return;
         }
       } catch (err: any) {
@@ -296,72 +483,63 @@ export function App() {
       }
     }
 
-    // 1. Check for ZIP archive (e.g. from Google Drive or local backup)
+    // 1. Check for ZIP archive (e.g. from Google Drive or GitHub download)
     const zipFile = files.find((f) => f.name.endsWith('.zip'));
     if (zipFile) {
       try {
         const zip = await JSZip.loadAsync(zipFile);
-        const newFilesMap: Record<string, string> = {};
-        let mainContent = '';
-        let mainChosenPath = '';
-        let detectedName = zipFile.name.replace(/\.zip$/i, '');
-        let extractedPresets: Record<string, Record<string, string>> | null = null;
+        const rawFilesMap: Record<string, string> = {};
 
-        for (const [relPath, zipEntry] of Object.entries(zip.files)) {
-          if (!zipEntry.dir) {
-            // Read supported files (.scad, .stl, .svg, .txt, .json)
-            if (/\.(scad|stl|svg|txt|json)$/i.test(relPath)) {
-              const text = await zipEntry.async('string');
-              newFilesMap[relPath] = text;
-
-              if (relPath.endsWith('.scad')) {
-                // Find main file: prefer main.scad or file matching zip name, or first top-level .scad
-                if (
-                  !mainContent ||
-                  relPath.toLowerCase().endsWith('main.scad') ||
-                  (!relPath.includes('/') && !mainContent.includes('main.scad'))
-                ) {
-                  mainContent = text;
-                  mainChosenPath = relPath;
-                  const basename = relPath.split('/').pop()?.replace(/\.scad$/i, '') || detectedName;
-                  detectedName = basename;
-                }
-              }
-
-              // Check for companion OpenSCAD preset JSON file
-              if (relPath.endsWith('.json')) {
-                const presets = tryParsePresetJson(text);
-                if (presets) {
-                  extractedPresets = presets;
-                }
-              }
-            }
+        for (const [rawPath, zipEntry] of Object.entries(zip.files)) {
+          if (!zipEntry.dir && isSupportedProjectFile(rawPath)) {
+            const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+            rawFilesMap[normalizedPath] = await zipEntry.async('string');
           }
         }
 
-        if (mainContent) {
-          setCode(mainContent);
-          setActiveFilePath(mainChosenPath);
-          setProjectName(detectedName);
-          setProjectFiles(newFilesMap);
-          await projectStorage.setAllFiles(newFilesMap);
+        const newFilesMap = stripCommonRootFolder(rawFilesMap);
+        const mainChosenPath = pickDefaultScadPath(newFilesMap);
 
-          if (extractedPresets) {
-            setParameterSets(extractedPresets);
-            const count = Object.keys(extractedPresets).length;
-            showToast(`Profile aus ZIP geladen (${count} Profile)`);
-          } else {
-            setParameterSets({});
-            setActiveProfile(DESIGN_DEFAULTS_ID);
-            const scadCount = Object.keys(newFilesMap).filter((p) => p.endsWith('.scad')).length;
-            if (scadCount > 1) {
-              showToast(`ZIP mit ${scadCount} Modellen geladen. Tippe auf "📁 Dateien", um andere zu öffnen!`);
-            }
-          }
-
-          handleRender(mainContent, newFilesMap, installedLibraries, mainChosenPath);
+        if (!mainChosenPath) {
+          alert('Keine .scad-Datei in diesem ZIP-Archiv gefunden.');
           return;
         }
+
+        const mainContent = newFilesMap[mainChosenPath];
+        const detectedName =
+          mainChosenPath.split('/').pop()?.replace(/\.scad$/i, '') ||
+          zipFile.name.replace(/\.zip$/i, '');
+
+        setParamDefs([]);
+        setCode(mainContent);
+        setActiveFilePath(mainChosenPath);
+        setProjectName(detectedName);
+        setProjectFiles(newFilesMap);
+        await projectStorage.setAllFiles(newFilesMap);
+
+        const companion = findCompanionPresetJson(mainChosenPath, newFilesMap);
+        setActiveProfile(DESIGN_DEFAULTS_ID);
+        setActiveParamValues({});
+
+        if (companion) {
+          setParameterSets(companion.parameterSets);
+          setCompanionJsonPath(companion.jsonPath);
+          const count = Object.keys(companion.parameterSets).length;
+          showToast(`ZIP geladen (${mainChosenPath}, ${count} Profile)`);
+        } else {
+          setParameterSets({});
+          setCompanionJsonPath('');
+          const scadCount = Object.keys(newFilesMap).filter((p) => p.endsWith('.scad')).length;
+          if (scadCount > 1) {
+            showToast(
+              `ZIP mit ${scadCount} Modellen geladen. Tippe auf "📁 Dateien", um andere zu öffnen!`
+            );
+          }
+        }
+
+        handleRender(mainContent, newFilesMap, installedLibraries, mainChosenPath, {});
+        extractParamsForFile(mainContent, newFilesMap, installedLibraries, mainChosenPath);
+        return;
       } catch (err: any) {
         alert(`ZIP-Datei konnte nicht entpackt werden: ${err.message}`);
         return;
@@ -370,92 +548,122 @@ export function App() {
 
     // 2. Multi-file, Folder, or Single SCAD upload
     const newFilesMap: Record<string, string> = {};
-    let mainFile: File | undefined = undefined;
-    let foundPresets: Record<string, Record<string, string>> | null = null;
 
     for (const f of files) {
       try {
-        const content = await f.text();
         let relPath = f.webkitRelativePath || f.name;
         if (f.webkitRelativePath && f.webkitRelativePath.includes('/')) {
           relPath = f.webkitRelativePath.substring(f.webkitRelativePath.indexOf('/') + 1);
         }
-        newFilesMap[relPath] = content;
+        relPath = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
 
-        if (relPath.endsWith('.scad')) {
-          if (!mainFile || relPath.toLowerCase().endsWith('main.scad')) {
-            mainFile = f;
-          }
-        }
-
-        if (relPath.endsWith('.json')) {
-          const presets = tryParsePresetJson(content);
-          if (presets) {
-            foundPresets = presets;
-          }
+        if (isSupportedProjectFile(relPath) || files.length === 1) {
+          newFilesMap[relPath] = await f.text();
         }
       } catch (e) {
         console.error('Error reading file:', f.name, e);
       }
     }
 
-    if (!mainFile) mainFile = files.find((f) => f.name.endsWith('.scad')) || files[0];
-    const mainRelPath = mainFile.webkitRelativePath
-      ? mainFile.webkitRelativePath.substring(mainFile.webkitRelativePath.indexOf('/') + 1)
-      : mainFile.name;
+    const mainRelPath = pickDefaultScadPath(newFilesMap);
+    if (!mainRelPath) {
+      alert('Keine .scad-Datei gefunden.');
+      return;
+    }
 
-    const mainContent = newFilesMap[mainRelPath] || (await mainFile.text());
-    const baseName = mainFile.name.replace(/\.scad$/i, '');
+    const mainContent = newFilesMap[mainRelPath];
+    const baseName = mainRelPath.split('/').pop()?.replace(/\.scad$/i, '') || mainRelPath;
 
+    setParamDefs([]);
     setCode(mainContent);
     setActiveFilePath(mainRelPath);
     setProjectName(baseName);
     setProjectFiles(newFilesMap);
     await projectStorage.setAllFiles(newFilesMap);
 
-    if (foundPresets) {
-      setParameterSets(foundPresets);
-      const count = Object.keys(foundPresets).length;
-      showToast(`Profile aus JSON geladen (${count} Profile)`);
+    const companion = findCompanionPresetJson(mainRelPath, newFilesMap);
+    setActiveProfile(DESIGN_DEFAULTS_ID);
+    setActiveParamValues({});
+
+    const scadCount = Object.keys(newFilesMap).filter((p) => p.endsWith('.scad')).length;
+    if (companion) {
+      setParameterSets(companion.parameterSets);
+      setCompanionJsonPath(companion.jsonPath);
+      const count = Object.keys(companion.parameterSets).length;
+      showToast(`${mainRelPath} geladen (${count} Profile gefunden)`);
     } else {
       setParameterSets({});
-      setActiveProfile(DESIGN_DEFAULTS_ID);
-      const scadCount = Object.keys(newFilesMap).filter((p) => p.endsWith('.scad')).length;
+      setCompanionJsonPath('');
       if (scadCount > 1) {
-        showToast(`Ordner mit ${scadCount} Modellen geladen. Tippe auf "📁 Dateien", um andere auszuwählen!`);
+        showToast(
+          `Ordner mit ${scadCount} Modellen geladen. Tippe auf "📁 Dateien", um andere auszuwählen!`
+        );
       }
     }
 
-    handleRender(mainContent, newFilesMap, installedLibraries, mainRelPath);
+    handleRender(mainContent, newFilesMap, installedLibraries, mainRelPath, {});
+    extractParamsForFile(mainContent, newFilesMap, installedLibraries, mainRelPath);
   };
 
   // Switch active project file
   const handleSelectProjectFile = async (selectedPath: string) => {
-    // If current file has unsaved edits, save them first
-    if (activeFilePath && code) {
+    let updatedFiles = projectFiles;
+
+    // Persist active file only if it was actually edited in the code editor
+    if (
+      activeFilePath &&
+      projectFiles[activeFilePath] !== undefined &&
+      code !== projectFiles[activeFilePath]
+    ) {
+      updatedFiles = { ...projectFiles, [activeFilePath]: code };
+      setProjectFiles(updatedFiles);
       await projectStorage.saveFile(activeFilePath, code);
-      setProjectFiles((prev) => ({ ...prev, [activeFilePath]: code }));
     }
 
-    const fileContent = projectFiles[selectedPath];
-    if (fileContent !== undefined) {
-      setActiveFilePath(selectedPath);
-      setCode(fileContent);
-      const baseName = selectedPath.split('/').pop()?.replace(/\.scad$/i, '') || selectedPath;
-      setProjectName(baseName);
+    const fileContent = updatedFiles[selectedPath];
+    if (fileContent === undefined) return;
+
+    const baseName = selectedPath.split('/').pop()?.replace(/\.scad$/i, '') || selectedPath;
+    const companion = findCompanionPresetJson(selectedPath, updatedFiles);
+
+    setParamDefs([]);
+    setActiveFilePath(selectedPath);
+    setCode(fileContent);
+    setProjectName(baseName);
+    setActiveProfile(DESIGN_DEFAULTS_ID);
+    setActiveParamValues({});
+
+    if (companion) {
+      setParameterSets(companion.parameterSets);
+      setCompanionJsonPath(companion.jsonPath);
+      showToast(
+        `Datei "${selectedPath}" geöffnet (${Object.keys(companion.parameterSets).length} Profile)`
+      );
+    } else {
+      setParameterSets({});
+      setCompanionJsonPath('');
       showToast(`Datei "${selectedPath}" geöffnet`);
-      handleRender(fileContent, projectFiles, installedLibraries, selectedPath);
     }
+
+    handleRender(fileContent, updatedFiles, installedLibraries, selectedPath, {});
+    extractParamsForFile(fileContent, updatedFiles, installedLibraries, selectedPath);
   };
 
   // Import customizer presets from a JSON file in projectFiles
   const handleImportPresetFile = (path: string, content: string) => {
     const loaded = tryParsePresetJson(content);
     if (loaded) {
-      setParameterSets((prev) => ({ ...prev, ...loaded }));
+      const merged = { ...parameterSets, ...loaded };
+      setParameterSets(merged);
+      setCompanionJsonPath(path);
       const firstKey = Object.keys(loaded)[0];
-      if (firstKey) setActiveProfile(firstKey);
-      showToast(`Profile aus ${path} importiert!`);
+      if (firstKey) {
+        const firstVals = { ...loaded[firstKey] };
+        setActiveProfile(firstKey);
+        setActiveParamValues(firstVals);
+        handleRender(code, projectFiles, installedLibraries, activeFilePath, firstVals);
+      }
+      showToast(`Profile aus ${path} importiert (${Object.keys(loaded).length} Profile)!`);
     } else {
       alert(`Konnte keine gültigen OpenSCAD-Profile in ${path} finden.`);
     }
@@ -465,6 +673,7 @@ export function App() {
   const handleClearProjectFiles = async () => {
     setProjectFiles({});
     setActiveFilePath('');
+    setCompanionJsonPath('');
     await projectStorage.clearAll();
     localStorage.removeItem('webscad_current_filepath');
     showToast('Projektdateien geleert');
@@ -527,7 +736,9 @@ export function App() {
         '3mf',
         'manifold',
         Object.keys(projectFiles).length > 0 ? projectFiles : undefined,
-        Object.keys(installedLibraries).length > 0 ? installedLibraries : undefined
+        Object.keys(installedLibraries).length > 0 ? installedLibraries : undefined,
+        activeFilePath || undefined,
+        Object.keys(activeParamValues).length > 0 ? activeParamValues : undefined
       );
       const blob = new Blob([res.buffer], { type: 'model/3mf' });
       downloadBlob(blob, `${projectName}.3mf`);
@@ -562,10 +773,32 @@ export function App() {
       } else {
         handleExportSTL();
       }
-    } catch (err) {
+    } catch {
       handleExportSTL();
     }
   };
+
+  const projectFileCount = Object.keys(projectFiles).length;
+  const renderActiveFileBar = () =>
+    projectFileCount > 0 ? (
+      <div className="h-7 bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between text-xs text-slate-300 shrink-0 select-none">
+        <div className="flex items-center gap-1.5 min-w-0 font-mono text-[11px]">
+          <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="truncate text-slate-200 font-medium">
+            {activeFilePath || `${projectName}.scad`}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsProjectFilesOpen(true)}
+          className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 bg-cyan-500/10 hover:bg-cyan-500/20 px-2 py-0.5 rounded transition-colors"
+        >
+          <span>Datei wechseln</span>
+          <span className="text-[10px] text-slate-400">({projectFileCount})</span>
+          <ChevronDown className="w-3 h-3" />
+        </button>
+      </div>
+    ) : null;
 
   return (
     <div
@@ -608,9 +841,9 @@ export function App() {
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-amber-500/50 text-amber-300 px-4 py-2 rounded-2xl shadow-2xl flex items-center gap-2 text-xs backdrop-blur-md animate-fade-in">
-          <BookmarkCheck className="w-4 h-4 text-amber-400" />
-          <span>{toastMessage}</span>
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-amber-500/50 text-amber-300 px-4 py-2 rounded-2xl shadow-2xl flex items-center gap-2 text-xs backdrop-blur-md animate-fade-in max-w-[90vw]">
+          <BookmarkCheck className="w-4 h-4 text-amber-400 shrink-0" />
+          <span className="truncate">{toastMessage}</span>
         </div>
       )}
 
@@ -699,25 +932,7 @@ export function App() {
               <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} />
             </div>
             <div className="h-[55%] w-full relative flex flex-col min-h-0">
-              {Object.keys(projectFiles).length > 0 && (
-                <div className="h-7 bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between text-xs text-slate-300 shrink-0 select-none">
-                  <div className="flex items-center gap-1.5 min-w-0 font-mono text-[11px]">
-                    <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span className="truncate text-slate-200 font-medium">
-                      {activeFilePath || `${projectName}.scad`}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsProjectFilesOpen(true)}
-                    className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 bg-cyan-500/10 hover:bg-cyan-500/20 px-2 py-0.5 rounded transition-colors"
-                  >
-                    <span>Datei wechseln</span>
-                    <span className="text-[10px] text-slate-400">({Object.keys(projectFiles).length})</span>
-                    <ChevronDown className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
+              {renderActiveFileBar()}
               <div className="flex-1 min-h-0 relative">
                 <CodeEditor code={code} onChange={handleCodeChange} />
               </div>
@@ -728,25 +943,7 @@ export function App() {
         {/* Fullscreen Code View */}
         {viewMode === 'code' && (
           <div className="h-full w-full flex flex-col min-h-0">
-            {Object.keys(projectFiles).length > 0 && (
-              <div className="h-7 bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between text-xs text-slate-300 shrink-0 select-none">
-                <div className="flex items-center gap-1.5 min-w-0 font-mono text-[11px]">
-                  <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="truncate text-slate-200 font-medium">
-                    {activeFilePath || `${projectName}.scad`}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsProjectFilesOpen(true)}
-                  className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 bg-cyan-500/10 hover:bg-cyan-500/20 px-2 py-0.5 rounded transition-colors"
-                >
-                  <span>Datei wechseln</span>
-                  <span className="text-[10px] text-slate-400">({Object.keys(projectFiles).length})</span>
-                  <ChevronDown className="w-3 h-3" />
-                </button>
-              </div>
-            )}
+            {renderActiveFileBar()}
             <div className="flex-1 min-h-0 relative">
               <CodeEditor code={code} onChange={handleCodeChange} />
             </div>
@@ -764,14 +961,25 @@ export function App() {
         {viewMode === 'customizer' && (
           <div className="h-full w-full">
             <Customizer
-              code={code}
+              paramDefs={paramDefs}
+              isLoadingParams={isLoadingParams}
               projectName={projectName}
-              onCodeChange={handleCodeChange}
-              onRender={() => handleRender()}
+              companionJsonPath={companionJsonPath}
+              onRender={(overrideVals) =>
+                handleRender(
+                  code,
+                  projectFiles,
+                  installedLibraries,
+                  activeFilePath,
+                  overrideVals ?? activeParamValues
+                )
+              }
               parameterSets={parameterSets}
-              onParameterSetsChange={setParameterSets}
+              onParameterSetsChange={handleParameterSetsChange}
               activeProfile={activeProfile}
               onActiveProfileChange={setActiveProfile}
+              activeParamValues={activeParamValues}
+              onActiveParamValuesChange={handleActiveParamValuesChange}
             />
           </div>
         )}
@@ -846,25 +1054,33 @@ export function App() {
         isOpen={isTemplatesOpen}
         onClose={() => setIsTemplatesOpen(false)}
         onSelectTemplate={(tmpl: Template) => {
+          setParamDefs([]);
           setCode(tmpl.code);
           setActiveFilePath('');
           setProjectName(tmpl.name.replace(/\s+/g, ''));
           setProjectFiles({});
+          setCompanionJsonPath('');
           projectStorage.clearAll().catch(console.error);
           setParameterSets({});
           setActiveProfile(DESIGN_DEFAULTS_ID);
-          handleRender(tmpl.code, {});
+          setActiveParamValues({});
+          handleRender(tmpl.code, {}, installedLibraries, '', {});
+          extractParamsForFile(tmpl.code, {}, installedLibraries, '');
         }}
         onNewProject={() => {
           const defaultCode = '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
+          setParamDefs([]);
           setCode(defaultCode);
           setActiveFilePath('');
           setProjectName('NeuesProjekt');
           setProjectFiles({});
+          setCompanionJsonPath('');
           projectStorage.clearAll().catch(console.error);
           setParameterSets({});
           setActiveProfile(DESIGN_DEFAULTS_ID);
-          handleRender(defaultCode, {});
+          setActiveParamValues({});
+          handleRender(defaultCode, {}, installedLibraries, '', {});
+          extractParamsForFile(defaultCode, {}, installedLibraries, '');
         }}
         onOpenFileClick={() => fileInputRef.current?.click()}
         onOpenFolderClick={() => folderInputRef.current?.click()}
@@ -877,7 +1093,8 @@ export function App() {
         onClose={() => setIsLibrariesOpen(false)}
         onLibrariesChanged={async () => {
           const libs = await refreshLibraries();
-          handleRender(code, projectFiles, libs);
+          handleRender(code, projectFiles, libs, activeFilePath, activeParamValues);
+          extractParamsForFile(code, projectFiles, libs, activeFilePath);
         }}
       />
 

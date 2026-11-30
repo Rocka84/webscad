@@ -1,5 +1,23 @@
 // Service managing OpenSCAD WASM Worker interactions
 
+export interface OpenScadParamOption {
+  name: string;
+  value: string | number;
+}
+
+export interface OpenScadParamSchema {
+  name: string;
+  type: 'number' | 'string' | 'boolean';
+  initial: number | string | boolean | number[];
+  group?: string;
+  caption?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  maxLength?: number;
+  options?: OpenScadParamOption[];
+}
+
 export interface CompileResult {
   format: 'stl' | '3mf';
   buffer: ArrayBuffer;
@@ -17,6 +35,13 @@ class OpenSCADService {
     string,
     {
       resolve: (val: CompileResult) => void;
+      reject: (err: Error) => void;
+    }
+  >();
+  private pendingParamRequests = new Map<
+    string,
+    {
+      resolve: (val: OpenScadParamSchema[]) => void;
       reject: (err: Error) => void;
     }
   >();
@@ -58,6 +83,15 @@ class OpenSCADService {
           return;
         }
 
+        if (data.type === 'params-success') {
+          const req = this.pendingParamRequests.get(data.id);
+          if (req) {
+            this.pendingParamRequests.delete(data.id);
+            req.resolve(data.parameters || []);
+          }
+          return;
+        }
+
         if (data.type === 'error') {
           const req = this.pendingRequests.get(data.id);
           if (req) {
@@ -66,6 +100,16 @@ class OpenSCADService {
             (err as any).stdout = data.stdout;
             (err as any).stderr = data.stderr;
             req.reject(err);
+            return;
+          }
+
+          const paramReq = this.pendingParamRequests.get(data.id);
+          if (paramReq) {
+            this.pendingParamRequests.delete(data.id);
+            const err = new Error(data.error);
+            (err as any).stdout = data.stdout;
+            (err as any).stderr = data.stderr;
+            paramReq.reject(err);
           }
           return;
         }
@@ -95,7 +139,8 @@ class OpenSCADService {
     backend: 'manifold' | 'cgal' = 'manifold',
     files?: Record<string, string>,
     libraries?: Record<string, string>,
-    mainPath?: string
+    mainPath?: string,
+    parameterValues?: Record<string, string>
   ): Promise<CompileResult> {
     if (!this.worker) {
       this.initWorker();
@@ -112,6 +157,33 @@ class OpenSCADService {
         code,
         format,
         backend,
+        files,
+        libraries,
+        mainPath,
+        parameterValues
+      });
+    });
+  }
+
+  public async extractParams(
+    code: string,
+    files?: Record<string, string>,
+    libraries?: Record<string, string>,
+    mainPath?: string
+  ): Promise<OpenScadParamSchema[]> {
+    if (!this.worker) {
+      this.initWorker();
+    }
+
+    const id = 'p_' + Math.random().toString(36).substring(2, 10);
+
+    return new Promise<OpenScadParamSchema[]>((resolve, reject) => {
+      this.pendingParamRequests.set(id, { resolve, reject });
+
+      this.worker?.postMessage({
+        type: 'extract-params',
+        id,
+        code,
         files,
         libraries,
         mainPath

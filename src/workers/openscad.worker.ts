@@ -1,6 +1,25 @@
 // OpenSCAD WASM Web Worker
 // Supports pre-compiled WebAssembly.Module caching, recursive VFS directories,
-// dynamic community libraries, and multi-file projects with relative includes.
+// dynamic community libraries, multi-file projects with relative includes,
+// native Customizer parameter extraction (-o .param), and non-destructive presets (-p/-P).
+
+export interface OpenScadParamOption {
+  name: string;
+  value: string | number;
+}
+
+export interface OpenScadParamSchema {
+  name: string;
+  type: 'number' | 'string' | 'boolean';
+  initial: number | string | boolean | number[];
+  group?: string;
+  caption?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  maxLength?: number;
+  options?: OpenScadParamOption[];
+}
 
 interface CompileRequest {
   type: 'compile';
@@ -8,6 +27,16 @@ interface CompileRequest {
   code: string;
   format?: 'stl' | '3mf';
   backend?: 'manifold' | 'cgal';
+  files?: Record<string, string>;
+  libraries?: Record<string, string>;
+  mainPath?: string;
+  parameterValues?: Record<string, string>;
+}
+
+interface ExtractParamsRequest {
+  type: 'extract-params';
+  id: string;
+  code: string;
   files?: Record<string, string>;
   libraries?: Record<string, string>;
   mainPath?: string;
@@ -21,6 +50,12 @@ interface CompileSuccess {
   stdout: string;
   stderr: string;
   durationMs: number;
+}
+
+interface ExtractParamsSuccess {
+  type: 'params-success';
+  id: string;
+  parameters: OpenScadParamSchema[];
 }
 
 interface CompileError {
@@ -94,65 +129,168 @@ function safeWriteFile(fs: any, filePath: string, content: string | Uint8Array) 
   fs.writeFile(normalized, content);
 }
 
-self.onmessage = async (e: MessageEvent<CompileRequest>) => {
-  const data = e.data;
-  if (!data || data.type !== 'compile') return;
+/**
+ * Creates a fresh Emscripten OpenSCAD instance and mounts libraries, project files, and main input
+ */
+async function createMountedInstance(
+  libraries: Record<string, string> | undefined,
+  files: Record<string, string> | undefined,
+  mainPath: string | undefined,
+  code: string,
+  id: string,
+  onStdout: (text: string) => void,
+  onStderr: (text: string) => void
+) {
+  await ensureInitialized();
 
-  const { id, code, format = 'stl', backend = 'manifold', files, libraries, mainPath } = data;
+  const instance = await factoryFn({
+    noInitialRun: true,
+    instantiateWasm: (imports: any, successCallback: (inst: any) => void) => {
+      WebAssembly.instantiate(compiledModule!, imports)
+        .then((inst) => successCallback(inst))
+        .catch((err) => console.error('WASM instantiate error:', err));
+      return {};
+    },
+    print: onStdout,
+    printErr: onStderr
+  });
+
+  const fs = instance.FS;
+
+  // 1. Mount persistent / cached libraries
+  if (libraries) {
+    for (const [libPath, libContent] of Object.entries(libraries)) {
+      safeWriteFile(fs, `/libraries/${libPath}`, libContent);
+      safeWriteFile(fs, `/${libPath}`, libContent);
+    }
+  }
+
+  // 2. Mount project files (with their exact relative paths, e.g. /parts/xyz.scad)
+  if (files) {
+    for (const [relPath, fileContent] of Object.entries(files)) {
+      safeWriteFile(fs, `/${relPath}`, fileContent);
+    }
+  }
+
+  // 3. Write active main input file (overriding any stale copy in files with live editor code)
+  const inPath = mainPath
+    ? mainPath.startsWith('/')
+      ? mainPath
+      : `/${mainPath}`
+    : `/input_${id}.scad`;
+  safeWriteFile(fs, inPath, code);
+
+  return { instance, fs, inPath };
+}
+
+self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) => {
+  const data = e.data;
+  if (!data) return;
+
+  if (data.type === 'extract-params') {
+    const { id, code, files, libraries, mainPath } = data;
+    let capturedStdout = '';
+    let capturedStderr = '';
+
+    try {
+      const { instance, fs, inPath } = await createMountedInstance(
+        libraries,
+        files,
+        mainPath,
+        code,
+        id,
+        (text) => {
+          capturedStdout += text + '\n';
+        },
+        (text) => {
+          capturedStderr += text + '\n';
+        }
+      );
+
+      const paramOutPath = `/params_${id}.param`;
+      // Extract parameters WITHOUT -p/-P so Design Defaults match initial code values
+      const exitCode = instance.callMain([inPath, '-o', paramOutPath, '--enable=textmetrics']);
+
+      if (exitCode !== 0) {
+        throw new Error(
+          capturedStderr || `OpenSCAD parameter extraction failed with exit code ${exitCode}`
+        );
+      }
+
+      const rawJson = fs.readFile(paramOutPath, { encoding: 'utf8' });
+      const parsed = JSON.parse(rawJson);
+      const parameters: OpenScadParamSchema[] = Array.isArray(parsed?.parameters)
+        ? parsed.parameters
+        : [];
+
+      (self as unknown as Worker).postMessage({
+        type: 'params-success',
+        id,
+        parameters
+      } as ExtractParamsSuccess);
+    } catch (err: any) {
+      (self as unknown as Worker).postMessage({
+        type: 'error',
+        id,
+        error: err?.message || String(err),
+        stdout: capturedStdout,
+        stderr: capturedStderr
+      } as CompileError);
+    }
+    return;
+  }
+
+  if (data.type !== 'compile') return;
+
+  const {
+    id,
+    code,
+    format = 'stl',
+    backend = 'manifold',
+    files,
+    libraries,
+    mainPath,
+    parameterValues
+  } = data;
   const startTime = performance.now();
 
   let capturedStdout = '';
   let capturedStderr = '';
 
   try {
-    await ensureInitialized();
-
-    // Create a fresh lightweight Emscripten instance using the pre-compiled WASM module (~10ms)
-    const instance = await factoryFn({
-      noInitialRun: true,
-      instantiateWasm: (imports: any, successCallback: (inst: any) => void) => {
-        WebAssembly.instantiate(compiledModule!, imports)
-          .then((inst) => successCallback(inst))
-          .catch((err) => console.error('WASM instantiate error:', err));
-        return {};
-      },
-      print: (text: string) => {
+    const { instance, fs, inPath } = await createMountedInstance(
+      libraries,
+      files,
+      mainPath,
+      code,
+      id,
+      (text) => {
         capturedStdout += text + '\n';
       },
-      printErr: (text: string) => {
+      (text) => {
         capturedStderr += text + '\n';
       }
-    });
+    );
 
-    const fs = instance.FS;
-
-    // 1. Mount persistent / cached libraries
-    if (libraries) {
-      for (const [libPath, libContent] of Object.entries(libraries)) {
-        // Mount in both /libraries/... and /... for universal include compatibility
-        safeWriteFile(fs, `/libraries/${libPath}`, libContent);
-        safeWriteFile(fs, `/${libPath}`, libContent);
-      }
-    }
-
-    // 2. Mount project files (with their exact relative paths, e.g. /parts/xyz.scad)
-    if (files) {
-      for (const [relPath, fileContent] of Object.entries(files)) {
-        safeWriteFile(fs, `/${relPath}`, fileContent);
-      }
-    }
-
-    // 3. Write main input file
-    const inPath = mainPath
-      ? (mainPath.startsWith('/') ? mainPath : `/${mainPath}`)
-      : `/input_${id}.scad`;
     const outPath = `/output_${id}.${format}`;
-    safeWriteFile(fs, inPath, code);
+    const args = [inPath, '-o', outPath, '--enable=textmetrics'];
 
-    // 4. Call OpenSCAD CLI
-    const args = [inPath, '-o', outPath];
     if (backend === 'manifold') {
       args.push('--backend=manifold');
+    }
+
+    // Pass Customizer preset/override values natively via OpenSCAD -p/-P flags
+    // so the .scad source file is NEVER mutated
+    if (parameterValues && Object.keys(parameterValues).length > 0) {
+      const presetJsonPath = `/webscad_params_${id}.json`;
+      const presetPayload = JSON.stringify({
+        fileFormatVersion: '1',
+        parameterSets: {
+          __webscad_active__: parameterValues
+        }
+      });
+      safeWriteFile(fs, presetJsonPath, presetPayload);
+      args.push('-p', presetJsonPath, '-P', '__webscad_active__');
     }
 
     const exitCode = instance.callMain(args);
