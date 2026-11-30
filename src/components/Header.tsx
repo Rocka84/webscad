@@ -20,6 +20,7 @@ interface HeaderProps {
   hasWarnings?: boolean;
   durationMs?: number;
   projectFilesCount?: number;
+  onOpenProjectFiles?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -40,7 +41,8 @@ export const Header: React.FC<HeaderProps> = ({
   hasErrors,
   hasWarnings,
   durationMs,
-  projectFilesCount
+  projectFilesCount,
+  onOpenProjectFiles
 }) => {
   const [showExportMenu, setShowExportMenu] = React.useState(false);
   const [showOpenMenu, setShowOpenMenu] = React.useState(false);
@@ -76,9 +78,15 @@ export const Header: React.FC<HeaderProps> = ({
                 : 'Laden...'}
             </span>
             {projectFilesCount !== undefined && projectFilesCount > 0 && (
-              <span className="text-[10px] text-cyan-400 bg-cyan-500/10 px-1.5 py-0.5 rounded border border-cyan-500/20 font-mono font-medium">
-                📁 {projectFilesCount}
-              </span>
+              <button
+                type="button"
+                onClick={onOpenProjectFiles}
+                title="Projektdateien durchsuchen und Datei wechseln"
+                className="text-[10px] text-cyan-300 hover:text-cyan-100 bg-cyan-500/20 hover:bg-cyan-500/30 px-1.5 py-0.5 rounded border border-cyan-500/30 font-mono font-medium flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
+              >
+                <span>📁 {projectFilesCount}</span>
+                <span className="text-[9px] text-cyan-400/80">Dateien ▾</span>
+              </button>
             )}
           </div>
         </div>
@@ -124,6 +132,21 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
                 <span className="text-[10px] text-slate-500 font-mono">Ordner</span>
               </button>
+              {projectFilesCount !== undefined && projectFilesCount > 0 && (
+                <button
+                  onClick={() => {
+                    setShowOpenMenu(false);
+                    onOpenProjectFiles?.();
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between border-t border-slate-800/80"
+                >
+                  <div>
+                    <div className="font-medium text-amber-300">Projekt-Dateien ({projectFilesCount})</div>
+                    <div className="text-[10px] text-slate-400">Datei wechseln & durchsuchen</div>
+                  </div>
+                  <span className="text-[10px] text-amber-500 font-mono">Dateien</span>
+                </button>
+              )}
             </div>
           )}
         </div>

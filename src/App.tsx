@@ -7,6 +7,7 @@ import { Header } from './components/Header';
 import { ConsoleDrawer } from './components/ConsoleDrawer';
 import { TemplatesModal } from './components/TemplatesModal';
 import { LibrariesModal } from './components/LibrariesModal';
+import { ProjectFilesModal } from './components/ProjectFilesModal';
 import { TEMPLATES, Template } from './data/templates';
 import { openscadService } from './services/openscad';
 import { libraryStorage, projectStorage } from './services/libraryStorage';
@@ -21,7 +22,10 @@ import {
   Download,
   X,
   Loader2,
-  BookmarkCheck
+  BookmarkCheck,
+  ChevronDown,
+  FileCode,
+  FolderTree
 } from 'lucide-react';
 
 type ViewMode = 'split' | 'code' | '3d' | 'customizer';
@@ -30,6 +34,7 @@ export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [projectName, setProjectName] = useState('MeineBox');
   const [code, setCode] = useState(TEMPLATES[0].code);
+  const [activeFilePath, setActiveFilePath] = useState<string>('');
   const [projectFiles, setProjectFiles] = useState<Record<string, string>>({});
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
@@ -46,6 +51,7 @@ export function App() {
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
   const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
   const [isLibrariesOpen, setIsLibrariesOpen] = useState(false);
+  const [isProjectFilesOpen, setIsProjectFilesOpen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -86,6 +92,17 @@ export function App() {
         setInstalledLibraries(libs);
         if (files && Object.keys(files).length > 0) {
           setProjectFiles(files);
+          const savedFilePath = localStorage.getItem('webscad_current_filepath');
+          if (savedFilePath && files[savedFilePath]) {
+            setActiveFilePath(savedFilePath);
+          } else {
+            // Find main or first .scad file
+            const scadKeys = Object.keys(files).filter((k) => k.endsWith('.scad'));
+            const mainKey = scadKeys.find((k) => k.toLowerCase().endsWith('main.scad')) || scadKeys[0];
+            if (mainKey) {
+              setActiveFilePath(mainKey);
+            }
+          }
         }
       } catch (e) {
         console.error('Failed to initialize storage from IndexedDB:', e);
@@ -107,9 +124,11 @@ export function App() {
         localStorage.getItem('scadpocket_current_name');
       const savedPresets = localStorage.getItem('webscad_current_presets');
       const savedProfile = localStorage.getItem('webscad_current_profile');
+      const savedFilePath = localStorage.getItem('webscad_current_filepath');
 
       if (savedCode) setCode(savedCode);
       if (savedName) setProjectName(savedName);
+      if (savedFilePath) setActiveFilePath(savedFilePath);
       if (savedPresets) {
         try {
           setParameterSets(JSON.parse(savedPresets));
@@ -126,8 +145,13 @@ export function App() {
       localStorage.setItem('webscad_current_name', projectName);
       localStorage.setItem('webscad_current_presets', JSON.stringify(parameterSets));
       localStorage.setItem('webscad_current_profile', activeProfile);
+      if (activeFilePath) {
+        localStorage.setItem('webscad_current_filepath', activeFilePath);
+      } else {
+        localStorage.removeItem('webscad_current_filepath');
+      }
     } catch {}
-  }, [code, projectName, parameterSets, activeProfile]);
+  }, [code, projectName, parameterSets, activeProfile, activeFilePath]);
 
   // WASM ready listener
   useEffect(() => {
@@ -147,12 +171,22 @@ export function App() {
     }
   };
 
+  // Update code and keep active project file in sync
+  const handleCodeChange = (newCode: string) => {
+    setCode(newCode);
+    if (activeFilePath) {
+      setProjectFiles((prev) => ({ ...prev, [activeFilePath]: newCode }));
+      projectStorage.saveFile(activeFilePath, newCode).catch(console.error);
+    }
+  };
+
   // Main Render Routine
   const handleRender = useCallback(
     async (
       codeToRender: string = code,
       filesToPass: Record<string, string> = projectFiles,
-      libsToPass: Record<string, string> = installedLibraries
+      libsToPass: Record<string, string> = installedLibraries,
+      mainPath: string = activeFilePath
     ) => {
       if (isRendering) return;
       setIsRendering(true);
@@ -164,7 +198,8 @@ export function App() {
           'stl',
           'manifold',
           Object.keys(filesToPass).length > 0 ? filesToPass : undefined,
-          Object.keys(libsToPass).length > 0 ? libsToPass : undefined
+          Object.keys(libsToPass).length > 0 ? libsToPass : undefined,
+          mainPath || undefined
         );
         setStlBuffer(result.buffer);
         setStdout(result.stdout);
@@ -184,7 +219,7 @@ export function App() {
         setIsRendering(false);
       }
     },
-    [code, projectFiles, installedLibraries, isRendering]
+    [code, projectFiles, installedLibraries, activeFilePath, isRendering]
   );
 
   const hasErrors = Boolean(
@@ -198,9 +233,9 @@ export function App() {
   useEffect(() => {
     if (isWasmReady && isStorageReady && !initialRenderDone.current) {
       initialRenderDone.current = true;
-      handleRender(code, projectFiles, installedLibraries);
+      handleRender(code, projectFiles, installedLibraries, activeFilePath);
     }
-  }, [isWasmReady, isStorageReady, handleRender, code, projectFiles, installedLibraries]);
+  }, [isWasmReady, isStorageReady, handleRender, code, projectFiles, installedLibraries, activeFilePath]);
 
   // Handle Missing Include Dynamic Download
   const handleDownloadMissingInclude = async () => {
@@ -268,6 +303,7 @@ export function App() {
         const zip = await JSZip.loadAsync(zipFile);
         const newFilesMap: Record<string, string> = {};
         let mainContent = '';
+        let mainChosenPath = '';
         let detectedName = zipFile.name.replace(/\.zip$/i, '');
         let extractedPresets: Record<string, Record<string, string>> | null = null;
 
@@ -286,6 +322,7 @@ export function App() {
                   (!relPath.includes('/') && !mainContent.includes('main.scad'))
                 ) {
                   mainContent = text;
+                  mainChosenPath = relPath;
                   const basename = relPath.split('/').pop()?.replace(/\.scad$/i, '') || detectedName;
                   detectedName = basename;
                 }
@@ -304,6 +341,7 @@ export function App() {
 
         if (mainContent) {
           setCode(mainContent);
+          setActiveFilePath(mainChosenPath);
           setProjectName(detectedName);
           setProjectFiles(newFilesMap);
           await projectStorage.setAllFiles(newFilesMap);
@@ -315,9 +353,13 @@ export function App() {
           } else {
             setParameterSets({});
             setActiveProfile(DESIGN_DEFAULTS_ID);
+            const scadCount = Object.keys(newFilesMap).filter((p) => p.endsWith('.scad')).length;
+            if (scadCount > 1) {
+              showToast(`ZIP mit ${scadCount} Modellen geladen. Tippe auf "📁 Dateien", um andere zu öffnen!`);
+            }
           }
 
-          handleRender(mainContent, newFilesMap, installedLibraries);
+          handleRender(mainContent, newFilesMap, installedLibraries, mainChosenPath);
           return;
         }
       } catch (err: any) {
@@ -366,6 +408,7 @@ export function App() {
     const baseName = mainFile.name.replace(/\.scad$/i, '');
 
     setCode(mainContent);
+    setActiveFilePath(mainRelPath);
     setProjectName(baseName);
     setProjectFiles(newFilesMap);
     await projectStorage.setAllFiles(newFilesMap);
@@ -377,9 +420,54 @@ export function App() {
     } else {
       setParameterSets({});
       setActiveProfile(DESIGN_DEFAULTS_ID);
+      const scadCount = Object.keys(newFilesMap).filter((p) => p.endsWith('.scad')).length;
+      if (scadCount > 1) {
+        showToast(`Ordner mit ${scadCount} Modellen geladen. Tippe auf "📁 Dateien", um andere auszuwählen!`);
+      }
     }
 
-    handleRender(mainContent, newFilesMap, installedLibraries);
+    handleRender(mainContent, newFilesMap, installedLibraries, mainRelPath);
+  };
+
+  // Switch active project file
+  const handleSelectProjectFile = async (selectedPath: string) => {
+    // If current file has unsaved edits, save them first
+    if (activeFilePath && code) {
+      await projectStorage.saveFile(activeFilePath, code);
+      setProjectFiles((prev) => ({ ...prev, [activeFilePath]: code }));
+    }
+
+    const fileContent = projectFiles[selectedPath];
+    if (fileContent !== undefined) {
+      setActiveFilePath(selectedPath);
+      setCode(fileContent);
+      const baseName = selectedPath.split('/').pop()?.replace(/\.scad$/i, '') || selectedPath;
+      setProjectName(baseName);
+      showToast(`Datei "${selectedPath}" geöffnet`);
+      handleRender(fileContent, projectFiles, installedLibraries, selectedPath);
+    }
+  };
+
+  // Import customizer presets from a JSON file in projectFiles
+  const handleImportPresetFile = (path: string, content: string) => {
+    const loaded = tryParsePresetJson(content);
+    if (loaded) {
+      setParameterSets((prev) => ({ ...prev, ...loaded }));
+      const firstKey = Object.keys(loaded)[0];
+      if (firstKey) setActiveProfile(firstKey);
+      showToast(`Profile aus ${path} importiert!`);
+    } else {
+      alert(`Konnte keine gültigen OpenSCAD-Profile in ${path} finden.`);
+    }
+  };
+
+  // Clear all project files
+  const handleClearProjectFiles = async () => {
+    setProjectFiles({});
+    setActiveFilePath('');
+    await projectStorage.clearAll();
+    localStorage.removeItem('webscad_current_filepath');
+    showToast('Projektdateien geleert');
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -557,6 +645,7 @@ export function App() {
         hasWarnings={hasWarnings}
         durationMs={durationMs}
         projectFilesCount={Object.keys(projectFiles).length}
+        onOpenProjectFiles={() => setIsProjectFilesOpen(true)}
       />
 
       {/* Missing Include Banner (Dynamic Auto-Resolver) */}
@@ -609,16 +698,58 @@ export function App() {
             <div className="h-[45%] w-full relative border-b border-slate-800">
               <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} />
             </div>
-            <div className="h-[55%] w-full relative">
-              <CodeEditor code={code} onChange={setCode} />
+            <div className="h-[55%] w-full relative flex flex-col min-h-0">
+              {Object.keys(projectFiles).length > 0 && (
+                <div className="h-7 bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between text-xs text-slate-300 shrink-0 select-none">
+                  <div className="flex items-center gap-1.5 min-w-0 font-mono text-[11px]">
+                    <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate text-slate-200 font-medium">
+                      {activeFilePath || `${projectName}.scad`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsProjectFilesOpen(true)}
+                    className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 bg-cyan-500/10 hover:bg-cyan-500/20 px-2 py-0.5 rounded transition-colors"
+                  >
+                    <span>Datei wechseln</span>
+                    <span className="text-[10px] text-slate-400">({Object.keys(projectFiles).length})</span>
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+              <div className="flex-1 min-h-0 relative">
+                <CodeEditor code={code} onChange={handleCodeChange} />
+              </div>
             </div>
           </div>
         )}
 
         {/* Fullscreen Code View */}
         {viewMode === 'code' && (
-          <div className="h-full w-full">
-            <CodeEditor code={code} onChange={setCode} />
+          <div className="h-full w-full flex flex-col min-h-0">
+            {Object.keys(projectFiles).length > 0 && (
+              <div className="h-7 bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between text-xs text-slate-300 shrink-0 select-none">
+                <div className="flex items-center gap-1.5 min-w-0 font-mono text-[11px]">
+                  <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate text-slate-200 font-medium">
+                    {activeFilePath || `${projectName}.scad`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsProjectFilesOpen(true)}
+                  className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 bg-cyan-500/10 hover:bg-cyan-500/20 px-2 py-0.5 rounded transition-colors"
+                >
+                  <span>Datei wechseln</span>
+                  <span className="text-[10px] text-slate-400">({Object.keys(projectFiles).length})</span>
+                  <ChevronDown className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+            <div className="flex-1 min-h-0 relative">
+              <CodeEditor code={code} onChange={handleCodeChange} />
+            </div>
           </div>
         )}
 
@@ -635,7 +766,7 @@ export function App() {
             <Customizer
               code={code}
               projectName={projectName}
-              onCodeChange={setCode}
+              onCodeChange={handleCodeChange}
               onRender={() => handleRender()}
               parameterSets={parameterSets}
               onParameterSetsChange={setParameterSets}
@@ -716,6 +847,7 @@ export function App() {
         onClose={() => setIsTemplatesOpen(false)}
         onSelectTemplate={(tmpl: Template) => {
           setCode(tmpl.code);
+          setActiveFilePath('');
           setProjectName(tmpl.name.replace(/\s+/g, ''));
           setProjectFiles({});
           projectStorage.clearAll().catch(console.error);
@@ -726,6 +858,7 @@ export function App() {
         onNewProject={() => {
           const defaultCode = '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
           setCode(defaultCode);
+          setActiveFilePath('');
           setProjectName('NeuesProjekt');
           setProjectFiles({});
           projectStorage.clearAll().catch(console.error);
@@ -746,6 +879,19 @@ export function App() {
           const libs = await refreshLibraries();
           handleRender(code, projectFiles, libs);
         }}
+      />
+
+      {/* Project Files Explorer Dialog */}
+      <ProjectFilesModal
+        isOpen={isProjectFilesOpen}
+        onClose={() => setIsProjectFilesOpen(false)}
+        projectFiles={projectFiles}
+        activeFilePath={activeFilePath}
+        onSelectFile={handleSelectProjectFile}
+        onImportPresetFile={handleImportPresetFile}
+        onClearProjectFiles={handleClearProjectFiles}
+        onOpenFolderClick={() => folderInputRef.current?.click()}
+        onOpenFileClick={() => fileInputRef.current?.click()}
       />
     </div>
   );

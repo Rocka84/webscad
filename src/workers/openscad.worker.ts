@@ -10,6 +10,7 @@ interface CompileRequest {
   backend?: 'manifold' | 'cgal';
   files?: Record<string, string>;
   libraries?: Record<string, string>;
+  mainPath?: string;
 }
 
 interface CompileSuccess {
@@ -97,7 +98,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest>) => {
   const data = e.data;
   if (!data || data.type !== 'compile') return;
 
-  const { id, code, format = 'stl', backend = 'manifold', files, libraries } = data;
+  const { id, code, format = 'stl', backend = 'manifold', files, libraries, mainPath } = data;
   const startTime = performance.now();
 
   let capturedStdout = '';
@@ -142,7 +143,9 @@ self.onmessage = async (e: MessageEvent<CompileRequest>) => {
     }
 
     // 3. Write main input file
-    const inPath = `/input_${id}.scad`;
+    const inPath = mainPath
+      ? (mainPath.startsWith('/') ? mainPath : `/${mainPath}`)
+      : `/input_${id}.scad`;
     const outPath = `/output_${id}.${format}`;
     safeWriteFile(fs, inPath, code);
 

@@ -181,6 +181,27 @@ class ProjectStorage extends StorageBase {
   }
 
   /**
+   * Saves or updates a single project file in IndexedDB
+   */
+  public async saveFile(path: string, content: string): Promise<void> {
+    const db = await this.getDB();
+    const cleanPath = path.replace(/^\/+/, '');
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_PROJECT_FILES, 'readwrite');
+      const store = tx.objectStore(STORE_PROJECT_FILES);
+      const entry: StoredFile = {
+        path: cleanPath,
+        content,
+        size: content.length,
+        updatedAt: Date.now()
+      };
+      store.put(entry);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /**
    * Clears all project files from IndexedDB (e.g. when starting a new project)
    */
   public async clearAll(): Promise<void> {

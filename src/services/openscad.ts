@@ -94,7 +94,8 @@ class OpenSCADService {
     format: 'stl' | '3mf' = 'stl',
     backend: 'manifold' | 'cgal' = 'manifold',
     files?: Record<string, string>,
-    libraries?: Record<string, string>
+    libraries?: Record<string, string>,
+    mainPath?: string
   ): Promise<CompileResult> {
     if (!this.worker) {
       this.initWorker();
@@ -112,7 +113,8 @@ class OpenSCADService {
         format,
         backend,
         files,
-        libraries
+        libraries,
+        mainPath
       });
     });
   }
