@@ -46,6 +46,8 @@ export class DriveAuthError extends Error {
 export interface DriveApiAdapter {
   getConfig(): GoogleDriveConfig;
   saveConfig(patch: Partial<GoogleDriveConfig>): GoogleDriveConfig;
+  hasDefaultClientId(): boolean;
+  getEffectiveClientId(config?: GoogleDriveConfig): string;
   isSignedIn(): boolean;
   getUserInfo(): DriveUserInfo | null;
   getAuthState(): DriveAuthState;
@@ -99,6 +101,14 @@ function getEnvDefaultClientId(): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Strips whitespace and clears values that match the build-time env default so the UI stays blank.
+ */
+function normalizeCustomClientId(rawClientId: string, envDefault = getEnvDefaultClientId()): string {
+  const trimmed = rawClientId.trim();
+  return envDefault && trimmed === envDefault ? '' : trimmed;
 }
 
 function escapeDriveQueryValue(val: string): string {
@@ -240,9 +250,18 @@ export class GoogleDriveClient implements DriveApiAdapter {
     }
   }
 
+  public hasDefaultClientId(): boolean {
+    return Boolean(getEnvDefaultClientId());
+  }
+
+  public getEffectiveClientId(config?: GoogleDriveConfig): string {
+    const cfg = config ?? this.getConfig();
+    return cfg.clientId.trim() || getEnvDefaultClientId();
+  }
+
   public getConfig(): GoogleDriveConfig {
     const fallback: GoogleDriveConfig = {
-      clientId: getEnvDefaultClientId(),
+      clientId: '',
       rootFolderId: '',
       rootFolderName: '',
       autoSync: true
@@ -253,7 +272,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
       if (!raw) return fallback;
       const parsed = JSON.parse(raw) as Partial<GoogleDriveConfig>;
       return {
-        clientId: (parsed.clientId ?? fallback.clientId).trim(),
+        clientId: normalizeCustomClientId(typeof parsed.clientId === 'string' ? parsed.clientId : ''),
         rootFolderId: (parsed.rootFolderId ?? '').trim(),
         rootFolderName: (parsed.rootFolderName ?? '').trim(),
         autoSync: parsed.autoSync !== false
@@ -265,10 +284,13 @@ export class GoogleDriveClient implements DriveApiAdapter {
 
   public saveConfig(patch: Partial<GoogleDriveConfig>): GoogleDriveConfig {
     const current = this.getConfig();
+    const prevEffectiveClientId = this.getEffectiveClientId(current);
     const next: GoogleDriveConfig = {
       ...current,
       ...patch,
-      clientId: (patch.clientId !== undefined ? patch.clientId : current.clientId).trim(),
+      clientId: normalizeCustomClientId(
+        patch.clientId !== undefined ? patch.clientId : current.clientId
+      ),
       rootFolderId: (patch.rootFolderId !== undefined ? patch.rootFolderId : current.rootFolderId).trim(),
       rootFolderName: (
         patch.rootFolderName !== undefined ? patch.rootFolderName : current.rootFolderName
@@ -282,7 +304,8 @@ export class GoogleDriveClient implements DriveApiAdapter {
     } catch {
       // Ignore storage errors
     }
-    if (patch.clientId !== undefined && patch.clientId.trim() !== current.clientId) {
+    const nextEffectiveClientId = this.getEffectiveClientId(next);
+    if (nextEffectiveClientId !== prevEffectiveClientId) {
       this.writeTokenSession(null);
     }
     return next;
@@ -354,8 +377,8 @@ export class GoogleDriveClient implements DriveApiAdapter {
       throw new Error(originCheck.reason || 'Aktuelle URL wird von Google OAuth nicht unterstützt.');
     }
 
-    const cfg = this.getConfig();
-    if (!cfg.clientId) {
+    const effectiveClientId = this.getEffectiveClientId();
+    if (!effectiveClientId) {
       throw new Error('Bitte zuerst eine Google OAuth Client-ID in den Drive-Einstellungen eintragen.');
     }
 
@@ -369,7 +392,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
     const tokenData = await new Promise<{ accessToken: string; expiresAt: number }>((resolve, reject) => {
       let settled = false;
       const client = oauth2.initTokenClient({
-        client_id: cfg.clientId,
+        client_id: effectiveClientId,
         scope: DRIVE_SCOPE,
         callback: (resp: GisTokenResponse) => {
           if (settled) return;

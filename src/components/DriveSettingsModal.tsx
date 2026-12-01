@@ -46,10 +46,13 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
   onConfigUpdated,
   onAuthChanged
 }) => {
+  const hasEnvDefaultClientId = googleDriveClient.hasDefaultClientId();
   const [clientIdInput, setClientIdInput] = useState(driveConfig.clientId);
   const [autoSyncInput, setAutoSyncInput] = useState(driveConfig.autoSync);
-  const [showSetupHelp, setShowSetupHelp] = useState(!driveConfig.clientId);
+  const [showSetupHelp, setShowSetupHelp] = useState(!driveConfig.clientId && !hasEnvDefaultClientId);
   const [copiedTailscale, setCopiedTailscale] = useState(false);
+
+  const hasEffectiveClientId = Boolean(clientIdInput.trim() || hasEnvDefaultClientId);
 
   const [isConnecting, setIsConnecting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -96,11 +99,16 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
   if (!isOpen) return null;
 
   const handleSaveClientId = () => {
+    const prevEffective = googleDriveClient.getEffectiveClientId();
     const next = googleDriveClient.saveConfig({
       clientId: clientIdInput.trim(),
       autoSync: autoSyncInput
     });
+    setClientIdInput(next.clientId);
     onConfigUpdated(next);
+    if (googleDriveClient.getEffectiveClientId(next) !== prevEffective) {
+      void onAuthChanged(googleDriveClient.getAuthState());
+    }
   };
 
   const handleSignIn = async () => {
@@ -112,6 +120,7 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
         autoSync: autoSyncInput
       });
       onConfigUpdated(updated);
+      setClientIdInput(updated.clientId);
       await googleDriveClient.signIn(true);
       if (!updated.rootFolderId) {
         try {
@@ -247,7 +256,11 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
                 value={clientIdInput}
                 onChange={(e) => setClientIdInput(e.target.value)}
                 onBlur={handleSaveClientId}
-                placeholder="1234567890-xxxx.apps.googleusercontent.com"
+                placeholder={
+                  hasEnvDefaultClientId
+                    ? 'Optional: Eigene Client-ID angeben (leer = Standard)'
+                    : '1234567890-xxxx.apps.googleusercontent.com'
+                }
                 className="flex-1 min-w-0 h-9 bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 font-mono text-[11px] text-slate-100 focus:outline-none"
               />
               <button
@@ -258,6 +271,14 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
                 Speichern
               </button>
             </div>
+
+            {hasEnvDefaultClientId && (
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                {clientIdInput.trim()
+                  ? 'Eigene Client-ID aktiv. Feld leeren und speichern, um wieder den Standard zu nutzen.'
+                  : 'Feld leer lassen, um die hinterlegte Standard-Client-ID zu verwenden.'}
+              </p>
+            )}
 
             {showSetupHelp && (
               <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 space-y-1.5 leading-relaxed">
@@ -315,7 +336,7 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  disabled={isConnecting || !clientIdInput.trim() || !originCheck.compatible}
+                  disabled={isConnecting || !hasEffectiveClientId || !originCheck.compatible}
                   className="h-9 px-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {isConnecting ? (
