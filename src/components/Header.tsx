@@ -1,5 +1,6 @@
 import React from 'react';
 import { Play, Share2, Download, FolderOpen, Terminal, Upload, BookOpen, FolderTree } from 'lucide-react';
+import { SavedProjectMeta } from '../services/libraryStorage';
 
 interface HeaderProps {
   projectName: string;
@@ -21,6 +22,9 @@ interface HeaderProps {
   durationMs?: number;
   projectFilesCount?: number;
   onOpenProjectFiles?: () => void;
+  savedProjects?: SavedProjectMeta[];
+  activeProjectId?: string;
+  onOpenSavedProject?: (projectId: string) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -42,7 +46,10 @@ export const Header: React.FC<HeaderProps> = ({
   hasWarnings,
   durationMs,
   projectFilesCount,
-  onOpenProjectFiles
+  onOpenProjectFiles,
+  savedProjects,
+  activeProjectId,
+  onOpenSavedProject
 }) => {
   const [showExportMenu, setShowExportMenu] = React.useState(false);
   const [showOpenMenu, setShowOpenMenu] = React.useState(false);
@@ -109,7 +116,7 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           {showOpenMenu && (
-            <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-52 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 z-50 text-xs">
+            <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-56 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 z-50 text-xs">
               <button
                 onClick={() => {
                   setShowOpenMenu(false);
@@ -150,6 +157,55 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                   <span className="text-[10px] text-amber-500 font-mono">Dateien</span>
                 </button>
+              )}
+              {savedProjects && savedProjects.length > 0 && (
+                <div className="border-t border-slate-800 mt-1 pt-1">
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 font-mono">
+                    Gespeicherte Projekte
+                  </div>
+                  {savedProjects.slice(0, 5).map((proj) => {
+                    const isActive = proj.id === activeProjectId;
+                    return (
+                      <button
+                        key={proj.id}
+                        onClick={() => {
+                          setShowOpenMenu(false);
+                          onOpenSavedProject?.(proj.id);
+                        }}
+                        className="w-full text-left px-3 py-1.5 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              isActive ? 'bg-emerald-400' : 'bg-slate-600'
+                            }`}
+                          />
+                          <span
+                            className={`truncate font-medium ${
+                              isActive ? 'text-cyan-300' : 'text-slate-200'
+                            }`}
+                          >
+                            {proj.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-slate-500 font-mono shrink-0">
+                          {proj.fileCount}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {savedProjects.length > 5 && (
+                    <button
+                      onClick={() => {
+                        setShowOpenMenu(false);
+                        onOpenTemplates();
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-slate-800 text-cyan-400 text-[11px] font-medium"
+                    >
+                      Alle Projekte anzeigen ({savedProjects.length})...
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}

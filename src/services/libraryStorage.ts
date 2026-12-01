@@ -9,9 +9,28 @@ export interface StoredFile {
 }
 
 const DB_NAME = 'webscad_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_LIBRARIES = 'libraries';
 const STORE_PROJECT_FILES = 'project_files';
+const STORE_SAVED_PROJECTS = 'saved_projects';
+const STORE_SAVED_PROJECT_DATA = 'saved_project_data';
+
+export type SavedProjectKind = 'folder' | 'zip' | 'file';
+
+export interface SavedProjectMeta {
+  id: string;
+  name: string;
+  kind: SavedProjectKind;
+  fileCount: number;
+  scadCount: number;
+  activeFilePath: string;
+  updatedAt: number;
+}
+
+interface SavedProjectDataRecord {
+  id: string;
+  files: Record<string, string>;
+}
 
 class StorageBase {
   private dbPromise: Promise<IDBDatabase> | null = null;
@@ -29,6 +48,12 @@ class StorageBase {
         }
         if (!db.objectStoreNames.contains(STORE_PROJECT_FILES)) {
           db.createObjectStore(STORE_PROJECT_FILES, { keyPath: 'path' });
+        }
+        if (!db.objectStoreNames.contains(STORE_SAVED_PROJECTS)) {
+          db.createObjectStore(STORE_SAVED_PROJECTS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_SAVED_PROJECT_DATA)) {
+          db.createObjectStore(STORE_SAVED_PROJECT_DATA, { keyPath: 'id' });
         }
       };
 
@@ -216,6 +241,154 @@ class ProjectStorage extends StorageBase {
   }
 }
 
+class SavedProjectsStorage extends StorageBase {
+  /**
+   * Lists metadata of all saved projects sorted most recently used first
+   */
+  public async list(): Promise<SavedProjectMeta[]> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SAVED_PROJECTS, 'readonly');
+      const store = tx.objectStore(STORE_SAVED_PROJECTS);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const items = (req.result as SavedProjectMeta[]) || [];
+        items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        resolve(items);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  /**
+   * Loads both metadata and file map for a saved project in one transaction
+   */
+  public async getProject(
+    id: string
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, string> } | null> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readonly');
+      const metaReq = tx.objectStore(STORE_SAVED_PROJECTS).get(id);
+      const dataReq = tx.objectStore(STORE_SAVED_PROJECT_DATA).get(id);
+
+      tx.oncomplete = () => {
+        const meta = metaReq.result as SavedProjectMeta | undefined;
+        const data = dataReq.result as SavedProjectDataRecord | undefined;
+        if (!meta || !data) {
+          resolve(null);
+          return;
+        }
+        resolve({ meta, files: data.files || {} });
+      };
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /**
+   * Atomically saves/replaces a project's metadata and all of its files
+   */
+  public async saveProject(meta: SavedProjectMeta, files: Record<string, string>): Promise<void> {
+    const db = await this.getDB();
+    const cleanedFiles: Record<string, string> = {};
+    for (const [rawPath, content] of Object.entries(files)) {
+      cleanedFiles[rawPath.replace(/^\/+/, '')] = content;
+    }
+
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
+      tx.objectStore(STORE_SAVED_PROJECTS).put(meta);
+      tx.objectStore(STORE_SAVED_PROJECT_DATA).put({
+        id: meta.id,
+        files: cleanedFiles
+      } as SavedProjectDataRecord);
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /**
+   * Updates or adds a single file inside an existing saved project
+   */
+  public async saveFile(projectId: string, relPath: string, content: string): Promise<void> {
+    const db = await this.getDB();
+    const cleanPath = relPath.replace(/^\/+/, '');
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
+      const metaStore = tx.objectStore(STORE_SAVED_PROJECTS);
+      const dataStore = tx.objectStore(STORE_SAVED_PROJECT_DATA);
+
+      const metaReq = metaStore.get(projectId);
+      const dataReq = dataStore.get(projectId);
+
+      metaReq.onsuccess = () => {
+        // Wait for both reads via dataReq
+      };
+      dataReq.onsuccess = () => {
+        const meta = metaReq.result as SavedProjectMeta | undefined;
+        const data = dataReq.result as SavedProjectDataRecord | undefined;
+        if (!meta || !data) return;
+
+        const nextFiles = { ...(data.files || {}), [cleanPath]: content };
+        const keys = Object.keys(nextFiles);
+        const nextMeta: SavedProjectMeta = {
+          ...meta,
+          fileCount: keys.length,
+          scadCount: keys.filter((k) => /\.scad$/i.test(k)).length,
+          updatedAt: Date.now()
+        };
+
+        metaStore.put(nextMeta);
+        dataStore.put({ id: projectId, files: nextFiles } as SavedProjectDataRecord);
+      };
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /**
+   * Partially updates saved project metadata (e.g. active file path or last-used timestamp)
+   */
+  public async updateMeta(
+    projectId: string,
+    patch: Partial<Pick<SavedProjectMeta, 'name' | 'activeFilePath' | 'updatedAt'>>
+  ): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SAVED_PROJECTS, 'readwrite');
+      const store = tx.objectStore(STORE_SAVED_PROJECTS);
+      const req = store.get(projectId);
+
+      req.onsuccess = () => {
+        const existing = req.result as SavedProjectMeta | undefined;
+        if (!existing) return;
+        store.put({ ...existing, ...patch });
+      };
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /**
+   * Deletes a saved project and all of its stored files
+   */
+  public async deleteProject(projectId: string): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
+      tx.objectStore(STORE_SAVED_PROJECTS).delete(projectId);
+      tx.objectStore(STORE_SAVED_PROJECT_DATA).delete(projectId);
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+}
+
 export type StoredLibraryFile = StoredFile;
 export const libraryStorage = new LibraryStorage();
 export const projectStorage = new ProjectStorage();
+export const savedProjectsStorage = new SavedProjectsStorage();

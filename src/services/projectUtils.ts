@@ -151,3 +151,38 @@ export function stripCommonRootFolder(filesMap: Record<string, string>): Record<
   }
   return stripped;
 }
+
+/**
+ * Generates a unique URL-safe identifier for a saved project
+ */
+export function makeProjectId(name: string): string {
+  const slug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28) || 'projekt';
+  return `proj_${slug}_${Date.now().toString(36)}`;
+}
+
+/**
+ * Finds an existing saved project ID by case-insensitive name & kind to avoid duplicates on re-upload
+ */
+export function findExistingProjectId(
+  existing: { id: string; name: string; kind: string }[],
+  name: string,
+  kind: string
+): string | null {
+  const cleanName = name.trim().toLowerCase();
+  const match = existing.find(
+    (p) => p.name.trim().toLowerCase() === cleanName && p.kind === kind
+  );
+  return match ? match.id : null;
+}
+
+/**
+ * Counts .scad files in a project file map
+ */
+export function countScadFiles(files: Record<string, string>): number {
+  return Object.keys(files).filter((k) => /\.scad$/i.test(k)).length;
+}

@@ -25,6 +25,8 @@ interface ProjectFilesModalProps {
   onClearProjectFiles: () => void;
   onOpenFolderClick: () => void;
   onOpenFileClick: () => void;
+  projectTitle?: string;
+  onSwitchProject?: () => void;
 }
 
 type FileFilter = 'all' | 'scad' | 'json' | 'other';
@@ -38,7 +40,9 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
   onImportPresetFile,
   onClearProjectFiles,
   onOpenFolderClick,
-  onOpenFileClick
+  onOpenFileClick,
+  projectTitle,
+  onSwitchProject
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<FileFilter>('scad');
@@ -133,7 +137,9 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
                 </span>
               </div>
               <div className="text-[11px] text-slate-400 truncate max-w-[280px] sm:max-w-md">
-                Wähle eine Datei aus, um sie im Editor zu bearbeiten & zu rendern
+                {projectTitle
+                  ? `Projekt: ${projectTitle}`
+                  : 'Wähle eine Datei aus, um sie im Editor zu bearbeiten & zu rendern'}
               </div>
             </div>
           </div>
@@ -344,6 +350,19 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
         {/* Footer Actions */}
         <div className="p-3 border-t border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1.5">
+            {onSwitchProject && (
+              <button
+                onClick={() => {
+                  onClose();
+                  onSwitchProject();
+                }}
+                title="Gespeicherte Projekte öffnen & wechseln"
+                className="px-2.5 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs flex items-center gap-1.5 transition-colors font-medium"
+              >
+                <FolderTree className="w-3.5 h-3.5" />
+                <span>Projekte</span>
+              </button>
+            )}
             <button
               onClick={() => {
                 onClose();
@@ -369,12 +388,12 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
             {counts.all > 0 && (
               <button
                 onClick={() => {
-                  if (confirm('Möchtest du wirklich alle Projektdateien aus dem Speicher entfernen?')) {
+                  if (confirm('Aktuelles Projekt aus dem Speicher entfernen?')) {
                     onClearProjectFiles();
                     onClose();
                   }
                 }}
-                title="Projektdateien leeren"
+                title="Aktuelles Projekt aus dem Speicher entfernen"
                 className="p-1.5 rounded-xl hover:bg-red-500/20 text-slate-500 hover:text-red-400 transition-colors ml-1"
               >
                 <Trash2 className="w-3.5 h-3.5" />
