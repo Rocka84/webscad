@@ -9,6 +9,15 @@ interface Viewport3DProps {
   isRendering?: boolean;
 }
 
+function readBoolStorage(key: string, fallback: boolean): boolean {
+  try {
+    const val = localStorage.getItem(key);
+    if (val === 'true') return true;
+    if (val === 'false') return false;
+  } catch {}
+  return fallback;
+}
+
 export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -20,9 +29,75 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
   const gridRef = useRef<THREE.GridHelper | null>(null);
   const axesRef = useRef<THREE.AxesHelper | null>(null);
 
-  const [wireframe, setWireframe] = useState(false);
-  const [showGrid, setShowGrid] = useState(true);
-  const [showEdges, setShowEdges] = useState(true);
+  const [wireframe, setWireframe] = useState(() => readBoolStorage('webscad_viewport_wireframe', false));
+  const [showGrid, setShowGrid] = useState(() => readBoolStorage('webscad_viewport_show_grid', true));
+  const [showEdges, setShowEdges] = useState(() => readBoolStorage('webscad_viewport_show_edges', false));
+
+  const wireframeRef = useRef(wireframe);
+  const showGridRef = useRef(showGrid);
+  const showEdgesRef = useRef(showEdges);
+  wireframeRef.current = wireframe;
+  showGridRef.current = showGrid;
+  showEdgesRef.current = showEdges;
+
+  // Persist viewport display toggles across tab switches & reloads
+  useEffect(() => {
+    try {
+      localStorage.setItem('webscad_viewport_wireframe', String(wireframe));
+      localStorage.setItem('webscad_viewport_show_grid', String(showGrid));
+      localStorage.setItem('webscad_viewport_show_edges', String(showEdges));
+    } catch {}
+  }, [wireframe, showGrid, showEdges]);
+
+  // Fit camera helper
+  const fitCameraToMesh = useCallback((geometry: THREE.BufferGeometry) => {
+    if (!cameraRef.current || !controlsRef.current) return;
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    if (!box) return;
+
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+
+    const maxDim = Math.max(size.x, size.y, size.z, 15);
+    const fov = cameraRef.current.fov * (Math.PI / 180);
+    const cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.6;
+
+    controlsRef.current.target.copy(center);
+    cameraRef.current.position.set(
+      center.x + cameraZ * 0.7,
+      center.y - cameraZ * 0.8,
+      center.z + cameraZ * 0.6
+    );
+    cameraRef.current.updateProjectionMatrix();
+    controlsRef.current.update();
+  }, []);
+
+  // Helper to attach/remove edge highlights cleanly without rebuilding STL mesh
+  const syncEdgesOnMesh = useCallback(
+    (mesh: THREE.Mesh, showEdgesVal: boolean, wireframeVal: boolean) => {
+      if (edgesRef.current) {
+        edgesRef.current.parent?.remove(edgesRef.current);
+        edgesRef.current.geometry.dispose();
+        (edgesRef.current.material as THREE.Material).dispose();
+        edgesRef.current = null;
+      }
+
+      if (showEdgesVal && !wireframeVal) {
+        const edgeGeometry = new THREE.EdgesGeometry(mesh.geometry, 28);
+        const edgeMaterial = new THREE.LineBasicMaterial({
+          color: 0xb45309, // Amber 700
+          linewidth: 1
+        });
+        const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+        mesh.add(edges);
+        edgesRef.current = edges;
+      }
+    },
+    []
+  );
 
   // Initialize Scene
   useEffect(() => {
@@ -78,6 +153,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
     const grid = new THREE.GridHelper(200, 40, 0xf59e0b, 0x1e293b);
     grid.rotation.x = Math.PI / 2; // Rotate grid to XY plane (Z is up)
     grid.position.z = -0.01;
+    grid.visible = showGridRef.current;
     scene.add(grid);
     gridRef.current = grid;
 
@@ -85,6 +161,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
     const axes = new THREE.AxesHelper(30);
     (axes.material as THREE.Material).depthTest = false;
     axes.renderOrder = 1;
+    axes.visible = showGridRef.current;
     scene.add(axes);
     axesRef.current = axes;
 
@@ -112,6 +189,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
     return () => {
       cancelAnimationFrame(animId);
       resizeObserver.disconnect();
+      if (edgesRef.current) {
+        edgesRef.current.parent?.remove(edgesRef.current);
+        edgesRef.current.geometry.dispose();
+        (edgesRef.current.material as THREE.Material).dispose();
+        edgesRef.current = null;
+      }
+      if (meshRef.current) {
+        scene.remove(meshRef.current);
+        meshRef.current.geometry.dispose();
+        (meshRef.current.material as THREE.Material).dispose();
+        meshRef.current = null;
+      }
+      sceneRef.current = null;
+      cameraRef.current = null;
+      controlsRef.current = null;
+      gridRef.current = null;
+      axesRef.current = null;
       controls.dispose();
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
@@ -120,23 +214,29 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
     };
   }, []);
 
+  // Sync grid & axes visibility with persisted showGrid toggle
+  useEffect(() => {
+    if (gridRef.current) gridRef.current.visible = showGrid;
+    if (axesRef.current) axesRef.current.visible = showGrid;
+  }, [showGrid]);
+
   // Update Geometry when stlBuffer changes
   useEffect(() => {
     if (!sceneRef.current || !stlBuffer) return;
     const scene = sceneRef.current;
 
-    // Remove old mesh and edges
+    // Remove old edges and mesh cleanly
+    if (edgesRef.current) {
+      edgesRef.current.parent?.remove(edgesRef.current);
+      edgesRef.current.geometry.dispose();
+      (edgesRef.current.material as THREE.Material).dispose();
+      edgesRef.current = null;
+    }
     if (meshRef.current) {
       scene.remove(meshRef.current);
       meshRef.current.geometry.dispose();
       (meshRef.current.material as THREE.Material).dispose();
       meshRef.current = null;
-    }
-    if (edgesRef.current) {
-      scene.remove(edgesRef.current);
-      edgesRef.current.geometry.dispose();
-      (edgesRef.current.material as THREE.Material).dispose();
-      edgesRef.current = null;
     }
 
     try {
@@ -149,7 +249,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
         color: 0xf59e0b, // Amber 500
         roughness: 0.35,
         metalness: 0.15,
-        wireframe: wireframe,
+        wireframe: wireframeRef.current,
         side: THREE.DoubleSide
       });
 
@@ -159,50 +259,22 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
       scene.add(mesh);
       meshRef.current = mesh;
 
-      // Add edge highlights for crisp CAD appearance
-      if (showEdges && !wireframe) {
-        const edgeGeometry = new THREE.EdgesGeometry(geometry, 28);
-        const edgeMaterial = new THREE.LineBasicMaterial({
-          color: 0xb45309, // Amber 700
-          linewidth: 1
-        });
-        const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
-        mesh.add(edges);
-        edgesRef.current = edges;
-      }
+      syncEdgesOnMesh(mesh, showEdgesRef.current, wireframeRef.current);
 
       // Auto-fit camera to model
       fitCameraToMesh(geometry);
     } catch (err) {
       console.error('Error loading STL mesh into Three.js:', err);
     }
-  }, [stlBuffer, wireframe, showEdges]);
+  }, [stlBuffer, fitCameraToMesh, syncEdgesOnMesh]);
 
-  // Fit camera helper
-  const fitCameraToMesh = useCallback((geometry: THREE.BufferGeometry) => {
-    if (!cameraRef.current || !controlsRef.current) return;
-    geometry.computeBoundingBox();
-    const box = geometry.boundingBox;
-    if (!box) return;
-
-    const size = new THREE.Vector3();
-    box.getSize(size);
-    const center = new THREE.Vector3();
-    box.getCenter(center);
-
-    const maxDim = Math.max(size.x, size.y, size.z, 15);
-    const fov = cameraRef.current.fov * (Math.PI / 180);
-    let cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.6;
-
-    controlsRef.current.target.copy(center);
-    cameraRef.current.position.set(
-      center.x + cameraZ * 0.7,
-      center.y - cameraZ * 0.8,
-      center.z + cameraZ * 0.6
-    );
-    cameraRef.current.updateProjectionMatrix();
-    controlsRef.current.update();
-  }, []);
+  // Apply wireframe & edge display toggles in-place without resetting camera
+  useEffect(() => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    (mesh.material as THREE.MeshStandardMaterial).wireframe = wireframe;
+    syncEdgesOnMesh(mesh, showEdges, wireframe);
+  }, [wireframe, showEdges, syncEdgesOnMesh]);
 
   // Preset Views
   const setPresetView = (view: 'iso' | 'top' | 'front' | 'right') => {
@@ -241,10 +313,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
 
   // Toggle Grid
   const toggleGrid = () => {
-    const next = !showGrid;
-    setShowGrid(next);
-    if (gridRef.current) gridRef.current.visible = next;
-    if (axesRef.current) axesRef.current.visible = next;
+    setShowGrid((prev) => !prev);
   };
 
   return (
@@ -283,7 +352,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
         </button>
 
         <button
-          onClick={() => setWireframe(!wireframe)}
+          onClick={() => setWireframe((prev) => !prev)}
           title="Drahtgitter umschalten"
           className={`w-9 h-9 rounded-xl backdrop-blur-md border flex items-center justify-center transition-all active:scale-95 shadow-md ${
             wireframe
@@ -295,7 +364,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
         </button>
 
         <button
-          onClick={() => setShowEdges(!showEdges)}
+          onClick={() => setShowEdges((prev) => !prev)}
           title="Kanten anzeigen"
           className={`w-9 h-9 rounded-xl backdrop-blur-md border flex items-center justify-center transition-all active:scale-95 shadow-md ${
             showEdges
