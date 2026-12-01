@@ -12,7 +12,7 @@ import { MoveProjectModal } from './components/MoveProjectModal';
 import { DriveSettingsModal } from './components/DriveSettingsModal';
 import { SyncConflictModal } from './components/SyncConflictModal';
 import { TEMPLATES, Template } from './data/templates';
-import { openscadService, OpenScadParamSchema } from './services/openscad';
+import { openscadService, OpenScadParamSchema, RenderMode } from './services/openscad';
 import {
   libraryStorage,
   projectStorage,
@@ -77,6 +77,7 @@ interface QueuedRender {
   libs: Record<string, string>;
   mainPath: string;
   paramValues: Record<string, string>;
+  mode: RenderMode;
 }
 
 const DEFAULT_BLANK_SCAD =
@@ -95,6 +96,10 @@ export function App() {
   const [code, setCode] = useState(TEMPLATES[0].code);
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
+  const [offText, setOffText] = useState<string | null>(null);
+  const [highlightStl, setHighlightStl] = useState<ArrayBuffer | null>(null);
+  const [backgroundStl, setBackgroundStl] = useState<ArrayBuffer | null>(null);
+  const [lastRenderMode, setLastRenderMode] = useState<RenderMode>('preview');
   const [stlModelKey, setStlModelKey] = useState<string>('');
 
   // Customizer Schema, Profiles & Active Overrides
@@ -256,14 +261,15 @@ export function App() {
     [code, projectFiles, installedLibraries, activeFilePath, checkMissingInclude]
   );
 
-  // Main Render Routine with queue so rapid profile/file switches are never dropped
+  // Main Render Routine (defaults to fast F5 Preview with #/% modifiers & $preview=true)
   const handleRender = useCallback(
     async (
       codeToRender: string = code,
       filesToPass: Record<string, ProjectFileContent> = projectFiles,
       libsToPass: Record<string, string> = installedLibraries,
       mainPath: string = activeFilePath,
-      paramValuesToPass: Record<string, string> = activeParamValues
+      paramValuesToPass: Record<string, string> = activeParamValues,
+      mode: RenderMode = 'preview'
     ) => {
       if (isRenderingRef.current) {
         pendingRenderRef.current = {
@@ -271,7 +277,8 @@ export function App() {
           files: filesToPass,
           libs: libsToPass,
           mainPath,
-          paramValues: paramValuesToPass
+          paramValues: paramValuesToPass,
+          mode
         };
         return;
       }
@@ -288,9 +295,14 @@ export function App() {
           Object.keys(filesToPass).length > 0 ? filesToPass : undefined,
           Object.keys(libsToPass).length > 0 ? libsToPass : undefined,
           mainPath || undefined,
-          Object.keys(paramValuesToPass).length > 0 ? paramValuesToPass : undefined
+          Object.keys(paramValuesToPass).length > 0 ? paramValuesToPass : undefined,
+          mode
         );
-        setStlBuffer(result.buffer);
+        setOffText(result.offText);
+        setStlBuffer(result.stlBuffer);
+        setHighlightStl(result.highlightStl);
+        setBackgroundStl(result.backgroundStl);
+        setLastRenderMode(result.mode);
         setStlModelKey(`${activeProjectIdRef.current}:${mainPath}`);
         setStdout(result.stdout);
         setStderr(result.stderr);
@@ -316,11 +328,18 @@ export function App() {
         const queued = pendingRenderRef.current;
         if (queued) {
           pendingRenderRef.current = null;
-          handleRender(queued.code, queued.files, queued.libs, queued.mainPath, queued.paramValues);
+          handleRender(
+            queued.code,
+            queued.files,
+            queued.libs,
+            queued.mainPath,
+            queued.paramValues,
+            queued.mode
+          );
         }
       }
     },
-    [code, projectFiles, installedLibraries, activeFilePath, activeParamValues]
+    [code, projectFiles, installedLibraries, activeFilePath, activeParamValues, checkMissingInclude]
   );
 
   // Activate a loaded ProjectMeta + files cleanly in workspace state & trigger render
@@ -1640,7 +1659,7 @@ export function App() {
     showToast('Sync-Konflikte erfolgreich gelöst');
   };
 
-  // Global keyboard shortcuts (Ctrl/Cmd+S to save & sync, Ctrl/Cmd+O to open Hub, F6 to render)
+  // Global keyboard shortcuts (Ctrl/Cmd+S save, Ctrl/Cmd+O Hub, F5 Preview, F6 Full Render)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -1656,28 +1675,93 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         setIsProjectsHubOpen(true);
+      } else if (e.key === 'F5' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isWasmReady && !e.repeat) {
+          handleRender(
+            code,
+            projectFiles,
+            installedLibraries,
+            activeFilePath,
+            activeParamValues,
+            'preview'
+          );
+        }
       } else if (e.key === 'F6') {
         e.preventDefault();
         e.stopPropagation();
         if (isWasmReady && !e.repeat) {
-          handleRender();
+          handleRender(
+            code,
+            projectFiles,
+            installedLibraries,
+            activeFilePath,
+            activeParamValues,
+            'render'
+          );
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [handleRender, isWasmReady, flushPendingFileSave, handleSyncProject, showToast]);
+  }, [
+    handleRender,
+    isWasmReady,
+    flushPendingFileSave,
+    handleSyncProject,
+    showToast,
+    code,
+    projectFiles,
+    installedLibraries,
+    activeFilePath,
+    activeParamValues
+  ]);
 
   const activeFileBaseName =
     (activeFilePath ? activeFilePath.split('/').pop()?.replace(/\.scad$/i, '') : '') ||
     projectDisplayName;
 
-  const handleExportSTL = () => {
-    if (!stlBuffer) {
-      alert('Bitte zuerst rendern!');
-      return;
+  const ensureExportStlBuffer = async (): Promise<ArrayBuffer | null> => {
+    if (lastRenderMode === 'render' && stlBuffer && stlBuffer.byteLength > 0) {
+      return stlBuffer;
     }
-    const blob = new Blob([stlBuffer], { type: 'model/stl' });
+    try {
+      setIsRendering(true);
+      const res = await openscadService.compile(
+        code,
+        'stl',
+        'manifold',
+        Object.keys(projectFiles).length > 0 ? projectFiles : undefined,
+        Object.keys(installedLibraries).length > 0 ? installedLibraries : undefined,
+        activeFilePath || undefined,
+        Object.keys(activeParamValues).length > 0 ? activeParamValues : undefined,
+        'render'
+      );
+      const finalStl = res.stlBuffer ?? res.buffer;
+      setOffText(res.offText);
+      setStlBuffer(finalStl);
+      setHighlightStl(null);
+      setBackgroundStl(null);
+      setLastRenderMode('render');
+      setStlModelKey(`${activeProjectIdRef.current}:${activeFilePath}`);
+      setStdout(res.stdout);
+      setStderr(res.stderr);
+      setDurationMs(res.durationMs);
+      checkMissingInclude(res.stderr);
+      return finalStl;
+    } catch (err: unknown) {
+      alert('STL Export fehlgeschlagen: ' + (err instanceof Error ? err.message : String(err)));
+      return null;
+    } finally {
+      setIsRendering(false);
+    }
+  };
+
+  const handleExportSTL = async () => {
+    const buffer = await ensureExportStlBuffer();
+    if (!buffer || buffer.byteLength === 0) return;
+    const blob = new Blob([buffer], { type: 'model/stl' });
     downloadBlob(blob, `${activeFileBaseName}.stl`);
   };
 
@@ -1691,7 +1775,8 @@ export function App() {
         Object.keys(projectFiles).length > 0 ? projectFiles : undefined,
         Object.keys(installedLibraries).length > 0 ? installedLibraries : undefined,
         activeFilePath || undefined,
-        Object.keys(activeParamValues).length > 0 ? activeParamValues : undefined
+        Object.keys(activeParamValues).length > 0 ? activeParamValues : undefined,
+        'render'
       );
       const blob = new Blob([res.buffer], { type: 'model/3mf' });
       downloadBlob(blob, `${activeFileBaseName}.3mf`);
@@ -1708,12 +1793,10 @@ export function App() {
   };
 
   const handleShare = async () => {
-    if (!stlBuffer) {
-      alert('Bitte zuerst rendern!');
-      return;
-    }
+    const buffer = await ensureExportStlBuffer();
+    if (!buffer || buffer.byteLength === 0) return;
     try {
-      const file = new File([stlBuffer], `${activeFileBaseName}.stl`, { type: 'model/stl' });
+      const file = new File([buffer], `${activeFileBaseName}.stl`, { type: 'model/stl' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
@@ -1721,10 +1804,12 @@ export function App() {
           text: 'OpenSCAD 3D Modell exportiert mit WebSCAD'
         });
       } else {
-        handleExportSTL();
+        const blob = new Blob([buffer], { type: 'model/stl' });
+        downloadBlob(blob, `${activeFileBaseName}.stl`);
       }
     } catch {
-      handleExportSTL();
+      const blob = new Blob([buffer], { type: 'model/stl' });
+      downloadBlob(blob, `${activeFileBaseName}.stl`);
     }
   };
 
@@ -1870,7 +1955,27 @@ export function App() {
         onSyncNow={() => handleSyncProject(activeProjectId)}
         isRendering={isRendering}
         isWasmReady={isWasmReady}
-        onRender={() => handleRender()}
+        lastRenderMode={lastRenderMode}
+        onPreview={() =>
+          handleRender(
+            code,
+            projectFiles,
+            installedLibraries,
+            activeFilePath,
+            activeParamValues,
+            'preview'
+          )
+        }
+        onRender={() =>
+          handleRender(
+            code,
+            projectFiles,
+            installedLibraries,
+            activeFilePath,
+            activeParamValues,
+            'render'
+          )
+        }
         onOpenProjectsHub={() => {
           setIsProjectsHubOpen(true);
           if (googleDriveClient.isSignedIn() && driveConfig.rootFolderId && navigator.onLine) {
@@ -2023,7 +2128,15 @@ export function App() {
                     : 'h-[45%] w-full border-b'
                 }`}
               >
-                <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} modelKey={stlModelKey} />
+                <Viewport3D
+                  stlBuffer={stlBuffer}
+                  offText={offText}
+                  highlightStl={highlightStl}
+                  backgroundStl={backgroundStl}
+                  isRendering={isRendering}
+                  modelKey={stlModelKey}
+                  renderMode={lastRenderMode}
+                />
 
                 {!isRendering && (
                   <div
@@ -2118,7 +2231,15 @@ export function App() {
 
           {viewMode === '3d' && (
             <div className="h-full w-full">
-              <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} modelKey={stlModelKey} />
+              <Viewport3D
+                stlBuffer={stlBuffer}
+                offText={offText}
+                highlightStl={highlightStl}
+                backgroundStl={backgroundStl}
+                isRendering={isRendering}
+                modelKey={stlModelKey}
+                renderMode={lastRenderMode}
+              />
             </div>
           )}
         </main>

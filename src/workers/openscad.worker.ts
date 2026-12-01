@@ -1,7 +1,12 @@
 // OpenSCAD WASM Web Worker
 // Supports pre-compiled WebAssembly.Module caching, recursive VFS directories,
 // dynamic community libraries, multi-file projects with relative includes,
-// native Customizer parameter extraction (-o .param), and non-destructive presets (-p/-P).
+// native Customizer parameter extraction (-o .param), non-destructive presets (-p/-P),
+// colored OFF output, and Preview (F5: $preview=true + #/% modifiers) vs Render (F6: $preview=false).
+
+import { extractCsgDebugScad } from '../services/csgModifiers';
+
+export type RenderMode = 'preview' | 'render';
 
 export interface OpenScadParamOption {
   name: string;
@@ -27,6 +32,7 @@ interface CompileRequest {
   code: string;
   format?: 'stl' | '3mf';
   backend?: 'manifold' | 'cgal';
+  mode?: RenderMode;
   files?: Record<string, string | Uint8Array>;
   libraries?: Record<string, string>;
   mainPath?: string;
@@ -46,7 +52,12 @@ interface CompileSuccess {
   type: 'success';
   id: string;
   format: 'stl' | '3mf';
+  mode: RenderMode;
   buffer: ArrayBuffer;
+  offText?: string | null;
+  stlBuffer?: ArrayBuffer | null;
+  highlightStl?: ArrayBuffer | null;
+  backgroundStl?: ArrayBuffer | null;
   stdout: string;
   stderr: string;
   durationMs: number;
@@ -101,19 +112,23 @@ async function ensureInitialized(): Promise<void> {
   return initPromise;
 }
 
+function copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 /**
  * Recursively creates all parent directories for a path in Emscripten FS
  */
 function ensureDirectory(fs: any, fullPath: string) {
   const parts = fullPath.split('/').filter(Boolean);
   let current = '';
-  // iterate up to parent directory of the file
   for (let i = 0; i < parts.length - 1; i++) {
     current += '/' + parts[i];
     try {
       fs.mkdir(current);
     } catch (e: any) {
-      // Ignore EEXIST if directory already exists
       if (e.code !== 'EEXIST' && e.errno !== 20) {
         // Ignored
       }
@@ -140,7 +155,8 @@ async function createMountedInstance(
   code: string,
   id: string,
   onStdout: (text: string) => void,
-  onStderr: (text: string) => void
+  onStderr: (text: string) => void,
+  parameterValues?: Record<string, string>
 ) {
   await ensureInitialized();
 
@@ -181,7 +197,58 @@ async function createMountedInstance(
     : `/input_${id}.scad`;
   safeWriteFile(fs, inPath, code);
 
-  return { instance, fs, inPath };
+  // 4. Write Customizer preset overrides JSON if present
+  const presetArgs: string[] = [];
+  if (parameterValues && Object.keys(parameterValues).length > 0) {
+    const presetJsonPath = `/webscad_params_${id}.json`;
+    const presetPayload = JSON.stringify({
+      fileFormatVersion: '1',
+      parameterSets: {
+        __webscad_active__: parameterValues
+      }
+    });
+    safeWriteFile(fs, presetJsonPath, presetPayload);
+    presetArgs.push('-p', presetJsonPath, '-P', '__webscad_active__');
+  }
+
+  return { instance, fs, inPath, presetArgs };
+}
+
+async function compileSnippetToStl(
+  scadSnippet: string,
+  libraries: Record<string, string> | undefined,
+  files: Record<string, string | Uint8Array> | undefined,
+  baseDir: string,
+  id: string
+): Promise<ArrayBuffer | null> {
+  if (!scadSnippet.trim()) return null;
+  try {
+    const snippetRelPath = `${baseDir ? `${baseDir}/` : ''}__webscad_debug_${id}.scad`;
+    const { instance, fs, inPath } = await createMountedInstance(
+      libraries,
+      files,
+      snippetRelPath,
+      scadSnippet,
+      id,
+      () => {},
+      () => {}
+    );
+    const outPath = `/debug_${id}.stl`;
+    const rc = instance.callMain([
+      inPath,
+      '-o',
+      outPath,
+      '--backend=manifold',
+      '--enable=textmetrics',
+      '-D',
+      '$preview=true'
+    ]);
+    if (rc !== 0) return null;
+    const raw: Uint8Array = fs.readFile(outPath);
+    return raw.byteLength > 0 ? copyToArrayBuffer(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) => {
@@ -249,6 +316,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
     code,
     format = 'stl',
     backend = 'manifold',
+    mode = 'render',
     files,
     libraries,
     mainPath,
@@ -260,7 +328,144 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
   let capturedStderr = '';
 
   try {
-    const { instance, fs, inPath } = await createMountedInstance(
+    const isPreview = mode === 'preview' && format === 'stl';
+    const previewFlag = isPreview ? '$preview=true' : '$preview=false';
+
+    if (isPreview) {
+      // 1. Main preview geometry via OFF (carries color() / alpha)
+      let offText: string | null = null;
+      let mainPreviewErr: string | null = null;
+
+      {
+        const { instance, fs, inPath, presetArgs } = await createMountedInstance(
+          libraries,
+          files,
+          mainPath,
+          code,
+          `${id}_main`,
+          (text) => {
+            capturedStdout += text + '\n';
+          },
+          (text) => {
+            capturedStderr += text + '\n';
+          },
+          parameterValues
+        );
+
+        const outOffPath = `/preview_${id}.off`;
+        const args = [
+          inPath,
+          '-o',
+          outOffPath,
+          '--enable=textmetrics',
+          '-D',
+          previewFlag,
+          ...presetArgs
+        ];
+        if (backend === 'manifold') args.push('--backend=manifold');
+
+        const exitCode = instance.callMain(args);
+        if (exitCode === 0) {
+          offText = fs.readFile(outOffPath, { encoding: 'utf8' });
+        } else {
+          mainPreviewErr =
+            capturedStderr || `OpenSCAD preview failed with exit code ${exitCode}`;
+        }
+      }
+
+      // If syntax/parse error occurred (not just an empty top-level object from `%`), abort immediately
+      const isEmptyTopLevelOnly =
+        mainPreviewErr !== null && /Current top level object is empty/i.test(mainPreviewErr);
+      if (mainPreviewErr && !isEmptyTopLevelOnly) {
+        throw new Error(mainPreviewErr);
+      }
+
+      // 2. Evaluate CSG tree to detect `#` (highlight) & `%` (background/ghost) modifiers
+      let highlightStl: ArrayBuffer | null = null;
+      let backgroundStl: ArrayBuffer | null = null;
+
+      {
+        const { instance, fs, inPath, presetArgs } = await createMountedInstance(
+          libraries,
+          files,
+          mainPath,
+          code,
+          `${id}_csg`,
+          () => {},
+          () => {},
+          parameterValues
+        );
+        const csgPath = `/tree_${id}.csg`;
+        const csgRc = instance.callMain([
+          inPath,
+          '-o',
+          csgPath,
+          '--enable=textmetrics',
+          '-D',
+          previewFlag,
+          ...presetArgs
+        ]);
+
+        if (csgRc === 0) {
+          const csgText: string = fs.readFile(csgPath, { encoding: 'utf8' });
+          const extracted = extractCsgDebugScad(csgText);
+          const cleanMain = (mainPath || '').replace(/^\/+/, '');
+          const baseDir = cleanMain.includes('/')
+            ? cleanMain.slice(0, cleanMain.lastIndexOf('/'))
+            : '';
+
+          if (extracted.hasHighlight) {
+            highlightStl = await compileSnippetToStl(
+              extracted.highlightScad,
+              libraries,
+              files,
+              baseDir,
+              `${id}_hl`
+            );
+          }
+          if (extracted.hasBackground) {
+            backgroundStl = await compileSnippetToStl(
+              extracted.backgroundScad,
+              libraries,
+              files,
+              baseDir,
+              `${id}_bg`
+            );
+          }
+        }
+      }
+
+      if (mainPreviewErr && !highlightStl && !backgroundStl) {
+        throw new Error(mainPreviewErr);
+      }
+
+      const durationMs = Math.round(performance.now() - startTime);
+      const transfers: Transferable[] = [];
+      if (highlightStl) transfers.push(highlightStl);
+      if (backgroundStl) transfers.push(backgroundStl);
+
+      (self as unknown as Worker).postMessage(
+        {
+          type: 'success',
+          id,
+          format: 'stl',
+          mode: 'preview',
+          buffer: new ArrayBuffer(0),
+          offText,
+          stlBuffer: null,
+          highlightStl,
+          backgroundStl,
+          stdout: capturedStdout,
+          stderr: capturedStderr,
+          durationMs
+        } as CompileSuccess,
+        transfers
+      );
+      return;
+    }
+
+    // Full Render (F6) or 3MF/STL export ($preview=false, no debug modifiers)
+    const { instance, fs, inPath, presetArgs } = await createMountedInstance(
       libraries,
       files,
       mainPath,
@@ -271,57 +476,86 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
       },
       (text) => {
         capturedStderr += text + '\n';
-      }
+      },
+      parameterValues
     );
 
-    const outPath = `/output_${id}.${format}`;
-    const args = [inPath, '-o', outPath, '--enable=textmetrics'];
+    if (format === '3mf') {
+      const outPath = `/output_${id}.3mf`;
+      const args = [inPath, '-o', outPath, '--enable=textmetrics', '-D', previewFlag, ...presetArgs];
+      if (backend === 'manifold') args.push('--backend=manifold');
 
-    if (backend === 'manifold') {
-      args.push('--backend=manifold');
+      const exitCode = instance.callMain(args);
+      if (exitCode !== 0) {
+        throw new Error(capturedStderr || `OpenSCAD compilation failed with exit code ${exitCode}`);
+      }
+
+      const outputData: Uint8Array = fs.readFile(outPath);
+      const buffer = copyToArrayBuffer(outputData);
+      const durationMs = Math.round(performance.now() - startTime);
+
+      (self as unknown as Worker).postMessage(
+        {
+          type: 'success',
+          id,
+          format: '3mf',
+          mode: 'render',
+          buffer,
+          offText: null,
+          stlBuffer: null,
+          highlightStl: null,
+          backgroundStl: null,
+          stdout: capturedStdout,
+          stderr: capturedStderr,
+          durationMs
+        } as CompileSuccess,
+        [buffer]
+      );
+      return;
     }
 
-    // Pass Customizer preset/override values natively via OpenSCAD -p/-P flags
-    // so the .scad source file is NEVER mutated
-    if (parameterValues && Object.keys(parameterValues).length > 0) {
-      const presetJsonPath = `/webscad_params_${id}.json`;
-      const presetPayload = JSON.stringify({
-        fileFormatVersion: '1',
-        parameterSets: {
-          __webscad_active__: parameterValues
-        }
-      });
-      safeWriteFile(fs, presetJsonPath, presetPayload);
-      args.push('-p', presetJsonPath, '-P', '__webscad_active__');
-    }
+    // format === 'stl' in Full Render mode: emit both colored OFF (for viewport) and binary/ASCII STL (for export/fallback)
+    const outOffPath = `/output_${id}.off`;
+    const outStlPath = `/output_${id}.stl`;
+    const args = [
+      inPath,
+      '-o',
+      outOffPath,
+      '-o',
+      outStlPath,
+      '--enable=textmetrics',
+      '-D',
+      previewFlag,
+      ...presetArgs
+    ];
+    if (backend === 'manifold') args.push('--backend=manifold');
 
     const exitCode = instance.callMain(args);
-
     if (exitCode !== 0) {
       throw new Error(capturedStderr || `OpenSCAD compilation failed with exit code ${exitCode}`);
     }
 
-    // Read generated output
-    const outputData: Uint8Array = fs.readFile(outPath);
+    const offText: string = fs.readFile(outOffPath, { encoding: 'utf8' });
+    const stlBytes: Uint8Array = fs.readFile(outStlPath);
+    const stlBuffer = copyToArrayBuffer(stlBytes);
     const durationMs = Math.round(performance.now() - startTime);
-
-    // Transfer binary buffer to main thread
-    const buffer = outputData.buffer.slice(
-      outputData.byteOffset,
-      outputData.byteOffset + outputData.byteLength
-    );
 
     (self as unknown as Worker).postMessage(
       {
         type: 'success',
         id,
-        format,
-        buffer,
+        format: 'stl',
+        mode: 'render',
+        buffer: stlBuffer,
+        offText,
+        stlBuffer,
+        highlightStl: null,
+        backgroundStl: null,
         stdout: capturedStdout,
         stderr: capturedStderr,
         durationMs
       } as CompileSuccess,
-      [buffer] // Zero-copy transfer
+      [stlBuffer]
     );
   } catch (err: any) {
     (self as unknown as Worker).postMessage({

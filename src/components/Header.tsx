@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Play,
+  Eye,
   Share2,
   Download,
   FolderOpen,
@@ -15,6 +16,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { ProjectMeta } from '../services/libraryStorage';
+import { RenderMode } from '../services/openscad';
 
 interface HeaderProps {
   activeProjectMeta: ProjectMeta | null;
@@ -25,6 +27,8 @@ interface HeaderProps {
   onSyncNow: () => void;
   isRendering: boolean;
   isWasmReady: boolean;
+  lastRenderMode?: RenderMode;
+  onPreview: () => void;
   onRender: () => void;
   onOpenProjectsHub: () => void;
   onOpenLibraries: () => void;
@@ -48,6 +52,8 @@ export const Header: React.FC<HeaderProps> = ({
   onSyncNow,
   isRendering,
   isWasmReady,
+  lastRenderMode,
+  onPreview,
   onRender,
   onOpenProjectsHub,
   onOpenLibraries,
@@ -118,9 +124,9 @@ export const Header: React.FC<HeaderProps> = ({
             />
             <span className="text-[10px] text-slate-400 font-mono truncate">
               {isRendering
-                ? 'Rendern...'
+                ? 'Berechnen...'
                 : durationMs !== undefined
-                ? `${durationMs}ms`
+                ? `${durationMs}ms (${lastRenderMode === 'preview' ? 'F5' : 'F6'})`
                 : isWasmReady
                 ? 'WASM Bereit'
                 : 'Laden...'}
@@ -311,20 +317,38 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {/* Big Render Button */}
+        {/* Preview (F5) Button */}
+        <button
+          type="button"
+          onClick={onPreview}
+          disabled={isRendering || !isWasmReady}
+          title="Vorschau (F5) – mit #, % & $preview=true"
+          className={`flex items-center gap-1.5 h-9 px-2 sm:px-2.5 rounded-xl font-medium text-xs transition-all active:scale-95 border ${
+            isRendering || !isWasmReady
+              ? 'bg-slate-800 text-slate-500 border-transparent cursor-not-allowed'
+              : lastRenderMode === 'preview'
+              ? 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border-cyan-500/40'
+              : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-slate-700/60'
+          }`}
+        >
+          <Eye className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">Vorschau</span>
+        </button>
+
+        {/* Full Render (F6) Button */}
         <button
           type="button"
           onClick={onRender}
           disabled={isRendering || !isWasmReady}
-          title="Rendern (F6)"
-          className={`flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
+          title="Voll rendern (F6) – $preview=false, exportfertig"
+          className={`flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
             isRendering || !isWasmReady
               ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
               : 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-amber-500/25'
           }`}
         >
-          <Play className="w-3.5 h-3.5 fill-current" />
-          <span className="hidden xs:inline sm:inline">Render</span>
+          <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+          <span className="hidden sm:inline">Render</span>
         </button>
       </div>
     </header>

@@ -1,5 +1,7 @@
 // Service managing OpenSCAD WASM Worker interactions
 
+export type RenderMode = 'preview' | 'render';
+
 export interface OpenScadParamOption {
   name: string;
   value: string | number;
@@ -20,7 +22,12 @@ export interface OpenScadParamSchema {
 
 export interface CompileResult {
   format: 'stl' | '3mf';
+  mode: RenderMode;
   buffer: ArrayBuffer;
+  offText: string | null;
+  stlBuffer: ArrayBuffer | null;
+  highlightStl: ArrayBuffer | null;
+  backgroundStl: ArrayBuffer | null;
   stdout: string;
   stderr: string;
   durationMs: number;
@@ -79,7 +86,12 @@ class OpenSCADService {
             this.pendingRequests.delete(data.id);
             req.resolve({
               format: data.format,
+              mode: data.mode || 'render',
               buffer: data.buffer,
+              offText: data.offText ?? null,
+              stlBuffer: data.stlBuffer ?? null,
+              highlightStl: data.highlightStl ?? null,
+              backgroundStl: data.backgroundStl ?? null,
               stdout: data.stdout,
               stderr: data.stderr,
               durationMs: data.durationMs
@@ -148,7 +160,8 @@ class OpenSCADService {
     files?: Record<string, string | Uint8Array>,
     libraries?: Record<string, string>,
     mainPath?: string,
-    parameterValues?: Record<string, string>
+    parameterValues?: Record<string, string>,
+    mode: RenderMode = 'render'
   ): Promise<CompileResult> {
     if (!this.worker) {
       this.initWorker();
@@ -165,6 +178,7 @@ class OpenSCADService {
         code,
         format,
         backend,
+        mode,
         files,
         libraries,
         mainPath,

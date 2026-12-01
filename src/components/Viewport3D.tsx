@@ -2,12 +2,17 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { Eye, Grid, Maximize2, RotateCcw, Box, Layers } from 'lucide-react';
+import { Grid, Maximize2, Box, Layers } from 'lucide-react';
+import { parseOffMesh } from '../services/offParser';
 
 interface Viewport3DProps {
-  stlBuffer: ArrayBuffer | null;
+  stlBuffer?: ArrayBuffer | null;
+  offText?: string | null;
+  highlightStl?: ArrayBuffer | null;
+  backgroundStl?: ArrayBuffer | null;
   isRendering?: boolean;
   modelKey?: string;
+  renderMode?: 'preview' | 'render';
 }
 
 interface SavedCameraState {
@@ -27,14 +32,22 @@ function readBoolStorage(key: string, fallback: boolean): boolean {
   return fallback;
 }
 
-export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, modelKey = '' }) => {
+export const Viewport3D: React.FC<Viewport3DProps> = ({
+  stlBuffer = null,
+  offText = null,
+  highlightStl = null,
+  backgroundStl = null,
+  isRendering,
+  modelKey = ''
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
-  const meshRef = useRef<THREE.Mesh | null>(null);
-  const edgesRef = useRef<THREE.LineSegments | null>(null);
+  const modelGroupRef = useRef<THREE.Group | null>(null);
+  const mainMeshesRef = useRef<THREE.Mesh[]>([]);
+  const edgeSegmentsRef = useRef<THREE.LineSegments[]>([]);
   const gridRef = useRef<THREE.GridHelper | null>(null);
   const axesRef = useRef<THREE.AxesHelper | null>(null);
   const modelKeyRef = useRef(modelKey);
@@ -72,12 +85,43 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     } catch {}
   }, [wireframe, showGrid, showEdges]);
 
-  // Fit camera helper
-  const fitCameraToMesh = useCallback((geometry: THREE.BufferGeometry) => {
+  const disposeEdges = useCallback(() => {
+    for (const seg of edgeSegmentsRef.current) {
+      seg.parent?.remove(seg);
+      seg.geometry.dispose();
+      (seg.material as THREE.Material).dispose();
+    }
+    edgeSegmentsRef.current = [];
+  }, []);
+
+  const disposeModelGroup = useCallback(
+    (scene: THREE.Scene) => {
+      disposeEdges();
+      if (modelGroupRef.current) {
+        scene.remove(modelGroupRef.current);
+        modelGroupRef.current.traverse((obj) => {
+          if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
+            obj.geometry?.dispose();
+            const mat = obj.material;
+            if (Array.isArray(mat)) {
+              mat.forEach((m) => m.dispose());
+            } else if (mat) {
+              mat.dispose();
+            }
+          }
+        });
+        modelGroupRef.current = null;
+      }
+      mainMeshesRef.current = [];
+    },
+    [disposeEdges]
+  );
+
+  // Fit camera helper supporting multi-mesh Groups (opaque + transparent + overlays)
+  const fitCameraToObject = useCallback((object: THREE.Object3D) => {
     if (!cameraRef.current || !controlsRef.current) return;
-    geometry.computeBoundingBox();
-    const box = geometry.boundingBox;
-    if (!box) return;
+    const box = new THREE.Box3().setFromObject(object);
+    if (box.isEmpty()) return;
 
     const size = new THREE.Vector3();
     box.getSize(size);
@@ -98,28 +142,25 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     controlsRef.current.update();
   }, []);
 
-  // Helper to attach/remove edge highlights cleanly without rebuilding STL mesh
-  const syncEdgesOnMesh = useCallback(
-    (mesh: THREE.Mesh, showEdgesVal: boolean, wireframeVal: boolean) => {
-      if (edgesRef.current) {
-        edgesRef.current.parent?.remove(edgesRef.current);
-        edgesRef.current.geometry.dispose();
-        (edgesRef.current.material as THREE.Material).dispose();
-        edgesRef.current = null;
-      }
+  // Attach/remove edge highlights across all main meshes without rebuilding geometry
+  const syncEdgesOnMeshes = useCallback(
+    (meshes: THREE.Mesh[], showEdgesVal: boolean, wireframeVal: boolean) => {
+      disposeEdges();
 
       if (showEdgesVal && !wireframeVal) {
-        const edgeGeometry = new THREE.EdgesGeometry(mesh.geometry, 28);
-        const edgeMaterial = new THREE.LineBasicMaterial({
-          color: 0xb45309, // Amber 700
-          linewidth: 1
-        });
-        const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
-        mesh.add(edges);
-        edgesRef.current = edges;
+        for (const mesh of meshes) {
+          const edgeGeometry = new THREE.EdgesGeometry(mesh.geometry, 28);
+          const edgeMaterial = new THREE.LineBasicMaterial({
+            color: 0xb45309, // Amber 700
+            linewidth: 1
+          });
+          const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+          mesh.add(edges);
+          edgeSegmentsRef.current.push(edges);
+        }
       }
     },
-    []
+    [disposeEdges]
   );
 
   // Initialize Scene
@@ -129,19 +170,20 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     const width = container.clientWidth || 300;
     const height = container.clientHeight || 300;
 
-    // Scene
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b0f19);
     sceneRef.current = scene;
 
-    // Camera
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 2000);
     camera.position.set(60, -70, 50);
     camera.up.set(0, 0, 1); // Z is UP in OpenSCAD!
     cameraRef.current = camera;
 
-    // Renderer
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance'
+    });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.5));
     renderer.shadowMap.enabled = true;
@@ -151,7 +193,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    // Controls
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
@@ -177,11 +218,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     };
     controls.addEventListener('change', handleControlsChange);
 
-    // Lighting (OpenSCAD style amber / studio lighting)
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
+    // Lighting
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
     scene.add(ambientLight);
 
-    const dirLight1 = new THREE.DirectionalLight(0xfff5ea, 1.4);
+    const dirLight1 = new THREE.DirectionalLight(0xfff5ea, 1.35);
     dirLight1.position.set(80, 60, 100);
     scene.add(dirLight1);
 
@@ -189,15 +230,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     dirLight2.position.set(-80, -60, -50);
     scene.add(dirLight2);
 
-    // Grid (in XY plane, matching OpenSCAD coordinate system)
+    // Grid (XY plane)
     const grid = new THREE.GridHelper(200, 40, 0xf59e0b, 0x1e293b);
-    grid.rotation.x = Math.PI / 2; // Rotate grid to XY plane (Z is up)
+    grid.rotation.x = Math.PI / 2;
     grid.position.z = -0.01;
     grid.visible = showGridRef.current;
     scene.add(grid);
     gridRef.current = grid;
 
-    // Axes helper (X=Red, Y=Green, Z=Blue)
+    // Axes helper
     const axes = new THREE.AxesHelper(30);
     (axes.material as THREE.Material).depthTest = false;
     axes.renderOrder = 1;
@@ -205,7 +246,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     scene.add(axes);
     axesRef.current = axes;
 
-    // Animation loop
     let animId: number;
     const animate = () => {
       animId = requestAnimationFrame(animate);
@@ -214,7 +254,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     };
     animate();
 
-    // Resize observer
     const resizeObserver = new ResizeObserver(() => {
       if (!container || !renderer || !camera) return;
       const newW = container.clientWidth;
@@ -230,18 +269,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
       cancelAnimationFrame(animId);
       resizeObserver.disconnect();
       controls.removeEventListener('change', handleControlsChange);
-      if (edgesRef.current) {
-        edgesRef.current.parent?.remove(edgesRef.current);
-        edgesRef.current.geometry.dispose();
-        (edgesRef.current.material as THREE.Material).dispose();
-        edgesRef.current = null;
-      }
-      if (meshRef.current) {
-        scene.remove(meshRef.current);
-        meshRef.current.geometry.dispose();
-        (meshRef.current.material as THREE.Material).dispose();
-        meshRef.current = null;
-      }
+      disposeModelGroup(scene);
       sceneRef.current = null;
       cameraRef.current = null;
       controlsRef.current = null;
@@ -253,7 +281,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
         container.removeChild(renderer.domElement);
       }
     };
-  }, [persistCameraState]);
+  }, [persistCameraState, disposeModelGroup]);
 
   // Sync grid & axes visibility with persisted showGrid toggle
   useEffect(() => {
@@ -261,70 +289,166 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
     if (axesRef.current) axesRef.current.visible = showGrid;
   }, [showGrid]);
 
-  // Update Geometry when stlBuffer changes
+  // Update Scene Geometry (colored OFF or fallback STL, plus # highlight and % background overlays)
   useEffect(() => {
-    if (!sceneRef.current || !stlBuffer) return;
     const scene = sceneRef.current;
+    if (!scene) return;
 
-    // Remove old edges and mesh cleanly
-    if (edgesRef.current) {
-      edgesRef.current.parent?.remove(edgesRef.current);
-      edgesRef.current.geometry.dispose();
-      (edgesRef.current.material as THREE.Material).dispose();
-      edgesRef.current = null;
-    }
-    if (meshRef.current) {
-      scene.remove(meshRef.current);
-      meshRef.current.geometry.dispose();
-      (meshRef.current.material as THREE.Material).dispose();
-      meshRef.current = null;
-    }
+    const hasMainOff = Boolean(offText);
+    const hasMainStl = Boolean(stlBuffer && stlBuffer.byteLength > 0);
+    const hasBg = Boolean(backgroundStl && backgroundStl.byteLength > 0);
+    const hasHl = Boolean(highlightStl && highlightStl.byteLength > 0);
+    if (!hasMainOff && !hasMainStl && !hasBg && !hasHl) return;
+
+    disposeModelGroup(scene);
 
     try {
-      const loader = new STLLoader();
-      const geometry = loader.parse(stlBuffer);
-      geometry.computeVertexNormals();
+      const group = new THREE.Group();
+      const mainMeshes: THREE.Mesh[] = [];
+      const stlLoader = hasMainStl || hasBg || hasHl ? new STLLoader() : null;
 
-      // OpenSCAD signature Amber/Gold material
-      const material = new THREE.MeshStandardMaterial({
-        color: 0xf59e0b, // Amber 500
-        roughness: 0.35,
-        metalness: 0.15,
-        wireframe: wireframeRef.current,
-        side: THREE.DoubleSide
-      });
+      // 1. Main model (prefer colored OFF when available)
+      if (hasMainOff && offText) {
+        const parsed = parseOffMesh(offText);
 
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      scene.add(mesh);
-      meshRef.current = mesh;
+        if (parsed.opaque.positions.length > 0) {
+          const geom = new THREE.BufferGeometry();
+          geom.setAttribute('position', new THREE.BufferAttribute(parsed.opaque.positions, 3));
+          geom.setAttribute('color', new THREE.BufferAttribute(parsed.opaque.colors, 3));
+          geom.computeVertexNormals();
 
-      syncEdgesOnMesh(mesh, showEdgesRef.current, wireframeRef.current);
+          const mat = new THREE.MeshStandardMaterial({
+            vertexColors: true,
+            roughness: 0.35,
+            metalness: 0.12,
+            wireframe: wireframeRef.current,
+            side: THREE.DoubleSide
+          });
 
-      // Auto-fit camera only once per loaded model; keep user view on re-renders
+          const mesh = new THREE.Mesh(geom, mat);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          group.add(mesh);
+          mainMeshes.push(mesh);
+        }
+
+        for (const bucket of parsed.transparentBuckets) {
+          if (bucket.positions.length === 0) continue;
+          const geom = new THREE.BufferGeometry();
+          geom.setAttribute('position', new THREE.BufferAttribute(bucket.positions, 3));
+          geom.setAttribute('color', new THREE.BufferAttribute(bucket.colors, 3));
+          geom.computeVertexNormals();
+
+          const mat = new THREE.MeshStandardMaterial({
+            vertexColors: true,
+            roughness: 0.35,
+            metalness: 0.1,
+            transparent: true,
+            opacity: bucket.opacity,
+            depthWrite: false,
+            wireframe: wireframeRef.current,
+            side: THREE.DoubleSide
+          });
+
+          const mesh = new THREE.Mesh(geom, mat);
+          group.add(mesh);
+          mainMeshes.push(mesh);
+        }
+      } else if (hasMainStl && stlBuffer && stlLoader) {
+        const geometry = stlLoader.parse(stlBuffer);
+        geometry.computeVertexNormals();
+        const material = new THREE.MeshStandardMaterial({
+          color: 0xf59e0b,
+          roughness: 0.35,
+          metalness: 0.15,
+          wireframe: wireframeRef.current,
+          side: THREE.DoubleSide
+        });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+        mainMeshes.push(mesh);
+      }
+
+      // 2. % Background / Ghost modifier overlay (translucent gray)
+      if (hasBg && backgroundStl && stlLoader) {
+        const bgGeom = stlLoader.parse(backgroundStl);
+        bgGeom.computeVertexNormals();
+        const bgMat = new THREE.MeshStandardMaterial({
+          color: 0x94a3b8,
+          roughness: 0.6,
+          metalness: 0.05,
+          transparent: true,
+          opacity: 0.26,
+          depthWrite: false,
+          side: THREE.DoubleSide
+        });
+        const bgMesh = new THREE.Mesh(bgGeom, bgMat);
+        bgMesh.renderOrder = 1;
+        group.add(bgMesh);
+      }
+
+      // 3. # Debug Highlight modifier overlay (translucent pink/red)
+      if (hasHl && highlightStl && stlLoader) {
+        const hlGeom = stlLoader.parse(highlightStl);
+        hlGeom.computeVertexNormals();
+        const hlMat = new THREE.MeshStandardMaterial({
+          color: 0xff3366,
+          emissive: 0x550018,
+          roughness: 0.35,
+          metalness: 0.05,
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+          side: THREE.DoubleSide
+        });
+        const hlMesh = new THREE.Mesh(hlGeom, hlMat);
+        hlMesh.renderOrder = 2;
+        group.add(hlMesh);
+      }
+
+      scene.add(group);
+      modelGroupRef.current = group;
+      mainMeshesRef.current = mainMeshes;
+
+      syncEdgesOnMeshes(mainMeshes, showEdgesRef.current, wireframeRef.current);
+
+      // Auto-fit camera only once per loaded model; keep user view on F5/F6 re-renders
       const resolvedKey = modelKey || '';
       if (hasFittedModelKeyRef.current !== resolvedKey) {
-        fitCameraToMesh(geometry);
+        fitCameraToObject(group);
         hasFittedModelKeyRef.current = resolvedKey;
         persistCameraState();
       }
     } catch (err) {
-      console.error('Error loading STL mesh into Three.js:', err);
+      console.error('Error loading 3D geometry into Three.js:', err);
     }
-  }, [stlBuffer, modelKey, fitCameraToMesh, syncEdgesOnMesh, persistCameraState]);
+  }, [
+    offText,
+    stlBuffer,
+    highlightStl,
+    backgroundStl,
+    modelKey,
+    disposeModelGroup,
+    fitCameraToObject,
+    syncEdgesOnMeshes,
+    persistCameraState
+  ]);
 
   // Apply wireframe & edge display toggles in-place without resetting camera
   useEffect(() => {
-    const mesh = meshRef.current;
-    if (!mesh) return;
-    (mesh.material as THREE.MeshStandardMaterial).wireframe = wireframe;
-    syncEdgesOnMesh(mesh, showEdges, wireframe);
-  }, [wireframe, showEdges, syncEdgesOnMesh]);
+    const meshes = mainMeshesRef.current;
+    if (meshes.length === 0) return;
+    for (const mesh of meshes) {
+      (mesh.material as THREE.MeshStandardMaterial).wireframe = wireframe;
+    }
+    syncEdgesOnMeshes(meshes, showEdges, wireframe);
+  }, [wireframe, showEdges, syncEdgesOnMeshes]);
 
   // Preset Views
   const setPresetView = (view: 'iso' | 'top' | 'front' | 'right') => {
-    if (!cameraRef.current || !controlsRef.current || !meshRef.current) return;
+    if (!cameraRef.current || !controlsRef.current || !modelGroupRef.current) return;
     const target = controlsRef.current.target;
     const dist = cameraRef.current.position.distanceTo(target) || 80;
 
@@ -353,16 +477,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
   };
 
   const handleResetCamera = () => {
-    if (meshRef.current) {
-      fitCameraToMesh(meshRef.current.geometry);
+    if (modelGroupRef.current) {
+      fitCameraToObject(modelGroupRef.current);
       persistCameraState();
     }
   };
 
-  // Toggle Grid
   const toggleGrid = () => {
     setShowGrid((prev) => !prev);
   };
+
+  const hasHighlight = Boolean(highlightStl && highlightStl.byteLength > 0);
+  const hasBackground = Boolean(backgroundStl && backgroundStl.byteLength > 0);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950">
@@ -451,6 +577,24 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, 
           SEITE
         </button>
       </div>
+
+      {/* Active Debug Modifiers Legend (Bottom Right) */}
+      {(hasHighlight || hasBackground) && (
+        <div className="absolute bottom-3 right-3 flex items-center gap-2.5 bg-slate-900/85 backdrop-blur-md px-2.5 py-1.5 rounded-xl border border-slate-800 shadow-lg z-10 text-[10px] font-mono">
+          {hasHighlight && (
+            <span className="inline-flex items-center gap-1 text-rose-300">
+              <span className="w-2 h-2 rounded-full bg-[#ff3366]" />
+              <span># Highlight</span>
+            </span>
+          )}
+          {hasBackground && (
+            <span className="inline-flex items-center gap-1 text-slate-300">
+              <span className="w-2 h-2 rounded-full bg-slate-400" />
+              <span>% Hintergrund</span>
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 };
