@@ -19,7 +19,10 @@ import {
 } from './services/libraryStorage';
 import { libraryResolver } from './services/libraryResolver';
 import {
+  ProjectFileContent,
   isSupportedProjectFile,
+  isBinaryProjectFile,
+  fileContentToString,
   pickDefaultScadPath,
   tryParsePresetJson,
   findCompanionPresetJson,
@@ -48,7 +51,7 @@ type SplitOrientation = 'stacked' | 'side-by-side';
 
 interface QueuedRender {
   code: string;
-  files: Record<string, string>;
+  files: Record<string, ProjectFileContent>;
   libs: Record<string, string>;
   mainPath: string;
   paramValues: Record<string, string>;
@@ -60,7 +63,7 @@ export function App() {
   const [projectName, setProjectName] = useState('MeineBox');
   const [code, setCode] = useState(TEMPLATES[0].code);
   const [activeFilePath, setActiveFilePath] = useState<string>('');
-  const [projectFiles, setProjectFiles] = useState<Record<string, string>>({});
+  const [projectFiles, setProjectFiles] = useState<Record<string, ProjectFileContent>>({});
   const [savedProjects, setSavedProjects] = useState<SavedProjectMeta[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
@@ -232,7 +235,7 @@ export function App() {
           }
 
           if (resolvedPath && files[resolvedPath] !== undefined) {
-            const resolvedCode = files[resolvedPath];
+            const resolvedCode = fileContentToString(files[resolvedPath]);
             const isSameFile = savedFilePath === resolvedPath;
             setActiveFilePath(resolvedPath);
             setCode(resolvedCode);
@@ -345,7 +348,7 @@ export function App() {
   const extractParamsForFile = useCallback(
     async (
       codeStr: string = code,
-      filesMap: Record<string, string> = projectFiles,
+      filesMap: Record<string, ProjectFileContent> = projectFiles,
       libsMap: Record<string, string> = installedLibraries,
       mainPath: string = activeFilePath
     ) => {
@@ -376,7 +379,7 @@ export function App() {
   const handleRender = useCallback(
     async (
       codeToRender: string = code,
-      filesToPass: Record<string, string> = projectFiles,
+      filesToPass: Record<string, ProjectFileContent> = projectFiles,
       libsToPass: Record<string, string> = installedLibraries,
       mainPath: string = activeFilePath,
       paramValuesToPass: Record<string, string> = activeParamValues
@@ -574,7 +577,7 @@ export function App() {
   const persistAndActivateProject = async (
     savedName: string,
     kind: SavedProjectKind,
-    filesMap: Record<string, string>,
+    filesMap: Record<string, ProjectFileContent>,
     mainPath: string
   ) => {
     await flushPendingFileSave();
@@ -597,7 +600,7 @@ export function App() {
     await savedProjectsStorage.saveProject(meta, filesMap);
     await refreshSavedProjects();
 
-    const mainContent = filesMap[mainPath];
+    const mainContent = fileContentToString(filesMap[mainPath]);
     const baseName = mainPath.split('/').pop()?.replace(/\.scad$/i, '') || savedName;
     const companion = findCompanionPresetJson(mainPath, filesMap);
 
@@ -665,16 +668,18 @@ export function App() {
     }
 
     // 1. Check for ZIP archive (e.g. from Google Drive or GitHub download)
-    const zipFile = files.find((f) => f.name.endsWith('.zip'));
+    const zipFile = files.find((f) => /\.zip$/i.test(f.name));
     if (zipFile) {
       try {
         const zip = await JSZip.loadAsync(zipFile);
-        const rawFilesMap: Record<string, string> = {};
+        const rawFilesMap: Record<string, ProjectFileContent> = {};
 
         for (const [rawPath, zipEntry] of Object.entries(zip.files)) {
           if (!zipEntry.dir && isSupportedProjectFile(rawPath)) {
             const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
-            rawFilesMap[normalizedPath] = await zipEntry.async('string');
+            rawFilesMap[normalizedPath] = isBinaryProjectFile(normalizedPath)
+              ? await zipEntry.async('uint8array')
+              : await zipEntry.async('string');
           }
         }
 
@@ -699,8 +704,8 @@ export function App() {
       }
     }
 
-    // 2. Multi-file, Folder, or Single SCAD upload
-    const newFilesMap: Record<string, string> = {};
+    // 2. Multi-file, Folder, STL/Asset drop, or Single SCAD upload
+    const newFilesMap: Record<string, ProjectFileContent> = {};
 
     for (const f of files) {
       try {
@@ -710,8 +715,15 @@ export function App() {
         }
         relPath = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
 
-        if (isSupportedProjectFile(relPath) || files.length === 1) {
-          newFilesMap[relPath] = await f.text();
+        const shouldInclude =
+          isSupportedProjectFile(relPath) ||
+          (!f.webkitRelativePath && isBinaryProjectFile(relPath)) ||
+          files.length === 1;
+
+        if (shouldInclude) {
+          newFilesMap[relPath] = isBinaryProjectFile(relPath)
+            ? new Uint8Array(await f.arrayBuffer())
+            : await f.text();
         }
       } catch (e) {
         console.error('Error reading file:', f.name, e);
@@ -720,6 +732,29 @@ export function App() {
 
     const mainRelPath = pickDefaultScadPath(newFilesMap);
     if (!mainRelPath) {
+      const addedKeys = Object.keys(newFilesMap);
+      if (addedKeys.length > 0) {
+        // Asset file(s) such as .stl/.3mf/.svg dropped/selected onto active model
+        const mergedFiles: Record<string, ProjectFileContent> = {
+          ...projectFiles,
+          ...newFilesMap
+        };
+        setProjectFiles(mergedFiles);
+
+        if (activeProjectId) {
+          await savedProjectsStorage.saveFiles(activeProjectId, newFilesMap);
+          await refreshSavedProjects();
+        }
+
+        showToast(
+          addedKeys.length === 1
+            ? `"${addedKeys[0]}" zum Projekt hinzugefügt`
+            : `${addedKeys.length} Dateien zum Projekt hinzugefügt`
+        );
+        handleRender(code, mergedFiles, installedLibraries, activeFilePath, activeParamValues);
+        return;
+      }
+
       alert('Keine .scad-Datei gefunden.');
       return;
     }
@@ -743,8 +778,9 @@ export function App() {
         ? { ...projectFiles, [activeFilePath]: code }
         : projectFiles;
 
-    const fileContent = updatedFiles[selectedPath];
-    if (fileContent === undefined) return;
+    const rawContent = updatedFiles[selectedPath];
+    if (rawContent === undefined) return;
+    const fileContent = fileContentToString(rawContent);
 
     if (activeProjectId) {
       savedProjectsStorage
@@ -806,7 +842,7 @@ export function App() {
     });
     await refreshSavedProjects();
 
-    const fileContent = loaded.files[targetPath];
+    const fileContent = fileContentToString(loaded.files[targetPath]);
     const baseName =
       targetPath.split('/').pop()?.replace(/\.scad$/i, '') || loaded.meta.name;
     const companion = findCompanionPresetJson(targetPath, loaded.files);
@@ -1031,11 +1067,11 @@ export function App() {
         }
       }}
     >
-      {/* Hidden file input for opening .scad projects, .zip archives, or .json presets */}
+      {/* Hidden file input for opening .scad projects, .zip archives, .stl assets, or .json presets */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".scad,.json,.zip,application/zip,text/plain"
+        accept=".scad,.json,.zip,.stl,.3mf,.svg,.dxf,.off,.amf,.png,application/zip,text/plain"
         multiple
         onChange={handleFileInputChange}
         className="hidden"
@@ -1062,7 +1098,7 @@ export function App() {
       {isDraggingOver && (
         <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-sm border-2 border-dashed border-amber-400 flex flex-col items-center justify-center gap-3 p-6 pointer-events-none">
           <UploadCloud className="w-16 h-16 text-amber-400 animate-bounce" />
-          <div className="text-lg font-bold text-slate-100">.scad, .zip oder .json hier ablegen</div>
+          <div className="text-lg font-bold text-slate-100">.scad, .stl, .zip oder .json hier ablegen</div>
           <div className="text-xs text-slate-400">
             Wird sofort geöffnet, entpackt und gerendert
           </div>

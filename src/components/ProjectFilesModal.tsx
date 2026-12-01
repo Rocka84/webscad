@@ -13,12 +13,16 @@ import {
   Upload,
   ArrowRight
 } from 'lucide-react';
-import { findCompanionPresetJson } from '../services/projectUtils';
+import {
+  ProjectFileContent,
+  findCompanionPresetJson,
+  getFileByteLength
+} from '../services/projectUtils';
 
 interface ProjectFilesModalProps {
   isOpen: boolean;
   onClose: () => void;
-  projectFiles: Record<string, string>;
+  projectFiles: Record<string, ProjectFileContent>;
   activeFilePath?: string;
   onSelectFile: (path: string) => void;
   onImportPresetFile?: (path: string, content: string) => void;
@@ -49,15 +53,15 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
 
   const fileEntries = useMemo(() => {
     return Object.entries(projectFiles).map(([path, content]) => {
-      const isScad = path.endsWith('.scad');
-      const isJson = path.endsWith('.json');
-      const isStl = path.endsWith('.stl') || path.endsWith('.3mf');
+      const isScad = /\.scad$/i.test(path);
+      const isJson = /\.json$/i.test(path);
+      const isStl = /\.(stl|3mf|amf|off|obj)$/i.test(path);
       const type: FileFilter = isScad ? 'scad' : isJson ? 'json' : 'other';
 
       const lastSlash = path.lastIndexOf('/');
       const dir = lastSlash >= 0 ? path.substring(0, lastSlash + 1) : '';
       const name = lastSlash >= 0 ? path.substring(lastSlash + 1) : path;
-      const sizeKb = (content.length / 1024).toFixed(1);
+      const sizeKb = (getFileByteLength(content) / 1024).toFixed(1);
 
       let profileCount = 0;
       if (isScad) {
@@ -327,12 +331,14 @@ export const ProjectFilesModal: React.FC<ProjectFilesModalProps> = ({
                         <span>Öffnen</span>
                         <ArrowRight className="w-3 h-3" />
                       </button>
-                    ) : file.isJson && onImportPresetFile ? (
+                    ) : file.isJson && typeof file.content === 'string' && onImportPresetFile ? (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onImportPresetFile(file.path, file.content);
+                          if (typeof file.content === 'string') {
+                            onImportPresetFile(file.path, file.content);
+                          }
                           onClose();
                         }}
                         className="px-2.5 py-1 bg-purple-500/20 hover:bg-purple-500 hover:text-slate-950 text-purple-300 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"

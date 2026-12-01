@@ -1,4 +1,5 @@
 // IndexedDB persistent storage for libraries and multi-file projects
+import { ProjectFileContent, countScadFiles } from './projectUtils';
 
 export interface StoredFile {
   path: string; // e.g., "Chamfers-for-OpenSCAD/Chamfer.scad" or "parts/arm.scad"
@@ -29,7 +30,7 @@ export interface SavedProjectMeta {
 
 interface SavedProjectDataRecord {
   id: string;
-  files: Record<string, string>;
+  files: Record<string, ProjectFileContent>;
 }
 
 class StorageBase {
@@ -265,7 +266,7 @@ class SavedProjectsStorage extends StorageBase {
    */
   public async getProject(
     id: string
-  ): Promise<{ meta: SavedProjectMeta; files: Record<string, string> } | null> {
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readonly');
@@ -288,9 +289,12 @@ class SavedProjectsStorage extends StorageBase {
   /**
    * Atomically saves/replaces a project's metadata and all of its files
    */
-  public async saveProject(meta: SavedProjectMeta, files: Record<string, string>): Promise<void> {
+  public async saveProject(
+    meta: SavedProjectMeta,
+    files: Record<string, ProjectFileContent>
+  ): Promise<void> {
     const db = await this.getDB();
-    const cleanedFiles: Record<string, string> = {};
+    const cleanedFiles: Record<string, ProjectFileContent> = {};
     for (const [rawPath, content] of Object.entries(files)) {
       cleanedFiles[rawPath.replace(/^\/+/, '')] = content;
     }
@@ -309,11 +313,18 @@ class SavedProjectsStorage extends StorageBase {
   }
 
   /**
-   * Updates or adds a single file inside an existing saved project
+   * Merges one or more added/updated files into an existing saved project in one transaction
    */
-  public async saveFile(projectId: string, relPath: string, content: string): Promise<void> {
+  public async saveFiles(
+    projectId: string,
+    filesToMerge: Record<string, ProjectFileContent>
+  ): Promise<void> {
     const db = await this.getDB();
-    const cleanPath = relPath.replace(/^\/+/, '');
+    const normalizedEntries = Object.entries(filesToMerge).map(([rawPath, content]) => [
+      rawPath.replace(/^\/+/, ''),
+      content
+    ] as const);
+
     return new Promise((resolve, reject) => {
       const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
       const metaStore = tx.objectStore(STORE_SAVED_PROJECTS);
@@ -330,12 +341,15 @@ class SavedProjectsStorage extends StorageBase {
         const data = dataReq.result as SavedProjectDataRecord | undefined;
         if (!meta || !data) return;
 
-        const nextFiles = { ...(data.files || {}), [cleanPath]: content };
-        const keys = Object.keys(nextFiles);
+        const nextFiles: Record<string, ProjectFileContent> = { ...(data.files || {}) };
+        for (const [cleanPath, content] of normalizedEntries) {
+          nextFiles[cleanPath] = content;
+        }
+
         const nextMeta: SavedProjectMeta = {
           ...meta,
-          fileCount: keys.length,
-          scadCount: keys.filter((k) => /\.scad$/i.test(k)).length,
+          fileCount: Object.keys(nextFiles).length,
+          scadCount: countScadFiles(nextFiles),
           updatedAt: Date.now()
         };
 
@@ -346,6 +360,17 @@ class SavedProjectsStorage extends StorageBase {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+  }
+
+  /**
+   * Updates or adds a single file inside an existing saved project
+   */
+  public async saveFile(
+    projectId: string,
+    relPath: string,
+    content: ProjectFileContent
+  ): Promise<void> {
+    return this.saveFiles(projectId, { [relPath]: content });
   }
 
   /**

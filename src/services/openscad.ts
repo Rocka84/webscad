@@ -137,7 +137,7 @@ class OpenSCADService {
     code: string,
     format: 'stl' | '3mf' = 'stl',
     backend: 'manifold' | 'cgal' = 'manifold',
-    files?: Record<string, string>,
+    files?: Record<string, string | Uint8Array>,
     libraries?: Record<string, string>,
     mainPath?: string,
     parameterValues?: Record<string, string>
@@ -167,7 +167,7 @@ class OpenSCADService {
 
   public async extractParams(
     code: string,
-    files?: Record<string, string>,
+    files?: Record<string, string | Uint8Array>,
     libraries?: Record<string, string>,
     mainPath?: string
   ): Promise<OpenScadParamSchema[]> {

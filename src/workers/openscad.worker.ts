@@ -27,7 +27,7 @@ interface CompileRequest {
   code: string;
   format?: 'stl' | '3mf';
   backend?: 'manifold' | 'cgal';
-  files?: Record<string, string>;
+  files?: Record<string, string | Uint8Array>;
   libraries?: Record<string, string>;
   mainPath?: string;
   parameterValues?: Record<string, string>;
@@ -37,7 +37,7 @@ interface ExtractParamsRequest {
   type: 'extract-params';
   id: string;
   code: string;
-  files?: Record<string, string>;
+  files?: Record<string, string | Uint8Array>;
   libraries?: Record<string, string>;
   mainPath?: string;
 }
@@ -134,7 +134,7 @@ function safeWriteFile(fs: any, filePath: string, content: string | Uint8Array) 
  */
 async function createMountedInstance(
   libraries: Record<string, string> | undefined,
-  files: Record<string, string> | undefined,
+  files: Record<string, string | Uint8Array> | undefined,
   mainPath: string | undefined,
   code: string,
   id: string,

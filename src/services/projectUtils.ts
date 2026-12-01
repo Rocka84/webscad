@@ -1,5 +1,28 @@
 import { OpenScadPresetJson } from '../components/Customizer';
 
+export type ProjectFileContent = string | Uint8Array;
+
+/**
+ * Checks whether a project file should be stored and mounted losslessly as raw binary bytes
+ */
+export function isBinaryProjectFile(relPath: string): boolean {
+  return /\.(stl|3mf|amf|off|obj|png)$/i.test(relPath);
+}
+
+/**
+ * Returns the byte/character length of a project file's content
+ */
+export function getFileByteLength(content: ProjectFileContent): number {
+  return typeof content === 'string' ? content.length : content.byteLength;
+}
+
+/**
+ * Converts a project file's content to UTF-8 text safely
+ */
+export function fileContentToString(content: ProjectFileContent): string {
+  return typeof content === 'string' ? content : new TextDecoder('utf-8').decode(content);
+}
+
 /**
  * Filters out repository metadata and binary junk while allowing OpenSCAD project files
  */
@@ -21,7 +44,7 @@ export function isSupportedProjectFile(relPath: string): boolean {
     return false;
   }
 
-  return /\.(scad|json|svg|dxf|txt|dat|csv|off|stl)$/i.test(normalized);
+  return /\.(scad|json|svg|dxf|txt|dat|csv|off|stl|3mf|amf|obj)$/i.test(normalized);
 }
 
 /**
@@ -51,7 +74,7 @@ export function tryParsePresetJson(
  * Picks a sensible default entry-point .scad file from a project file map
  * (prefers root main.scad -> any root .scad -> /main.scad -> alphabetical)
  */
-export function pickDefaultScadPath(files: Record<string, string>): string {
+export function pickDefaultScadPath(files: Record<string, ProjectFileContent>): string {
   const scadKeys = Object.keys(files)
     .filter((k) => /\.scad$/i.test(k))
     .sort((a, b) => a.localeCompare(b));
@@ -77,7 +100,7 @@ export function pickDefaultScadPath(files: Record<string, string>): string {
  */
 export function findCompanionPresetJson(
   scadPath: string,
-  files: Record<string, string>
+  files: Record<string, ProjectFileContent>
 ): { jsonPath: string; parameterSets: Record<string, Record<string, string>> } | null {
   const cleanScad = scadPath.replace(/^\/+/, '');
   if (!cleanScad || !/\.scad$/i.test(cleanScad)) return null;
@@ -117,7 +140,9 @@ export function findCompanionPresetJson(
   }
 
   for (const jsonPath of candidates) {
-    const sets = tryParsePresetJson(files[jsonPath]);
+    const raw = files[jsonPath];
+    if (typeof raw !== 'string') continue;
+    const sets = tryParsePresetJson(raw);
     if (sets) {
       return { jsonPath, parameterSets: sets };
     }
@@ -129,7 +154,9 @@ export function findCompanionPresetJson(
 /**
  * Strips a single common wrapper folder if all paths share it (e.g. GitHub ZIP exports).
  */
-export function stripCommonRootFolder(filesMap: Record<string, string>): Record<string, string> {
+export function stripCommonRootFolder<T = ProjectFileContent>(
+  filesMap: Record<string, T>
+): Record<string, T> {
   const keys = Object.keys(filesMap);
   if (keys.length === 0) return filesMap;
 
@@ -145,7 +172,7 @@ export function stripCommonRootFolder(filesMap: Record<string, string>): Record<
   }
 
   const prefix = `${Array.from(firstParts)[0]}/`;
-  const stripped: Record<string, string> = {};
+  const stripped: Record<string, T> = {};
   for (const [k, v] of Object.entries(filesMap)) {
     stripped[k.slice(prefix.length)] = v;
   }
@@ -183,6 +210,6 @@ export function findExistingProjectId(
 /**
  * Counts .scad files in a project file map
  */
-export function countScadFiles(files: Record<string, string>): number {
+export function countScadFiles(files: Record<string, ProjectFileContent>): number {
   return Object.keys(files).filter((k) => /\.scad$/i.test(k)).length;
 }
