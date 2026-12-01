@@ -26,6 +26,11 @@ export interface CompileResult {
   durationMs: number;
 }
 
+export interface ExtractParamsResult {
+  parameters: OpenScadParamSchema[];
+  stderr: string;
+}
+
 type ReadyListener = (ready: boolean) => void;
 
 class OpenSCADService {
@@ -41,7 +46,7 @@ class OpenSCADService {
   private pendingParamRequests = new Map<
     string,
     {
-      resolve: (val: OpenScadParamSchema[]) => void;
+      resolve: (val: ExtractParamsResult) => void;
       reject: (err: Error) => void;
     }
   >();
@@ -87,7 +92,10 @@ class OpenSCADService {
           const req = this.pendingParamRequests.get(data.id);
           if (req) {
             this.pendingParamRequests.delete(data.id);
-            req.resolve(data.parameters || []);
+            req.resolve({
+              parameters: data.parameters || [],
+              stderr: data.stderr || ''
+            });
           }
           return;
         }
@@ -165,19 +173,19 @@ class OpenSCADService {
     });
   }
 
-  public async extractParams(
+  public async extractParamsWithLog(
     code: string,
     files?: Record<string, string | Uint8Array>,
     libraries?: Record<string, string>,
     mainPath?: string
-  ): Promise<OpenScadParamSchema[]> {
+  ): Promise<ExtractParamsResult> {
     if (!this.worker) {
       this.initWorker();
     }
 
     const id = 'p_' + Math.random().toString(36).substring(2, 10);
 
-    return new Promise<OpenScadParamSchema[]>((resolve, reject) => {
+    return new Promise<ExtractParamsResult>((resolve, reject) => {
       this.pendingParamRequests.set(id, { resolve, reject });
 
       this.worker?.postMessage({
@@ -189,6 +197,16 @@ class OpenSCADService {
         mainPath
       });
     });
+  }
+
+  public async extractParams(
+    code: string,
+    files?: Record<string, string | Uint8Array>,
+    libraries?: Record<string, string>,
+    mainPath?: string
+  ): Promise<OpenScadParamSchema[]> {
+    const res = await this.extractParamsWithLog(code, files, libraries, mainPath);
+    return res.parameters;
   }
 }
 

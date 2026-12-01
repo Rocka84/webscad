@@ -1,5 +1,5 @@
 // IndexedDB persistent storage for libraries and multi-file projects
-import { ProjectFileContent, countScadFiles } from './projectUtils';
+import { ProjectFileContent, countScadFiles, pickDefaultScadPath } from './projectUtils';
 
 export interface StoredFile {
   path: string; // e.g., "Chamfers-for-OpenSCAD/Chamfer.scad" or "parts/arm.scad"
@@ -10,22 +10,122 @@ export interface StoredFile {
 }
 
 const DB_NAME = 'webscad_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_LIBRARIES = 'libraries';
 const STORE_PROJECT_FILES = 'project_files';
 const STORE_SAVED_PROJECTS = 'saved_projects';
 const STORE_SAVED_PROJECT_DATA = 'saved_project_data';
 
-export type SavedProjectKind = 'folder' | 'zip' | 'file';
+export type SavedProjectKind = 'folder' | 'zip' | 'file' | 'blank' | 'template';
+export type ProjectStorageType = 'browser' | 'gdrive';
+export type ProjectSyncStatus = 'local' | 'synced' | 'dirty' | 'syncing' | 'conflict' | 'error';
+
+export interface DriveFileRef {
+  fileId: string;
+  modifiedTime?: string;
+  md5Checksum?: string;
+}
 
 export interface SavedProjectMeta {
   id: string;
   name: string;
   kind: SavedProjectKind;
+  storageType: ProjectStorageType;
   fileCount: number;
   scadCount: number;
   activeFilePath: string;
+  createdAt: number;
   updatedAt: number;
+
+  // Google Drive metadata (only populated when storageType === 'gdrive')
+  driveFolderId?: string;
+  driveRootFolderId?: string;
+  driveFileMap?: Record<string, DriveFileRef>;
+  driveSubfolderMap?: Record<string, string>;
+  dirtyPaths?: string[];
+  deletedPaths?: string[];
+  syncStatus?: ProjectSyncStatus;
+  lastSyncedAt?: number;
+  lastSyncError?: string;
+}
+
+export type ProjectMeta = SavedProjectMeta;
+
+/**
+ * Normalizes legacy v3 or partial project metadata records to the v4 schema.
+ */
+export function normalizeProjectMeta(
+  raw: Partial<SavedProjectMeta> & { id: string; name: string }
+): SavedProjectMeta {
+  const storageType: ProjectStorageType = raw.storageType === 'gdrive' ? 'gdrive' : 'browser';
+  const now = Date.now();
+  const updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : raw.createdAt || now;
+  const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : updatedAt;
+  const validStatuses: ProjectSyncStatus[] = ['local', 'synced', 'dirty', 'syncing', 'conflict', 'error'];
+  const syncStatus: ProjectSyncStatus =
+    raw.syncStatus && validStatuses.includes(raw.syncStatus)
+      ? raw.syncStatus
+      : storageType === 'gdrive'
+      ? 'synced'
+      : 'local';
+
+  const normalized: SavedProjectMeta = {
+    id: raw.id,
+    name: raw.name,
+    kind: raw.kind || 'blank',
+    storageType,
+    fileCount: typeof raw.fileCount === 'number' ? raw.fileCount : 0,
+    scadCount: typeof raw.scadCount === 'number' ? raw.scadCount : 0,
+    activeFilePath: raw.activeFilePath || '',
+    createdAt,
+    updatedAt,
+    syncStatus
+  };
+
+  if (storageType === 'gdrive') {
+    if (raw.driveFolderId) normalized.driveFolderId = raw.driveFolderId;
+    if (raw.driveRootFolderId) normalized.driveRootFolderId = raw.driveRootFolderId;
+    if (raw.driveFileMap) normalized.driveFileMap = raw.driveFileMap;
+    if (raw.driveSubfolderMap) normalized.driveSubfolderMap = raw.driveSubfolderMap;
+    if (raw.dirtyPaths) normalized.dirtyPaths = Array.from(new Set(raw.dirtyPaths));
+    if (raw.deletedPaths) normalized.deletedPaths = Array.from(new Set(raw.deletedPaths));
+    if (typeof raw.lastSyncedAt === 'number') normalized.lastSyncedAt = raw.lastSyncedAt;
+    if (raw.lastSyncError) normalized.lastSyncError = raw.lastSyncError;
+  }
+
+  return normalized;
+}
+
+export interface SavedProjectsStoreLike {
+  list(): Promise<SavedProjectMeta[]>;
+  getMeta(projectId: string): Promise<SavedProjectMeta | null>;
+  getProject(
+    id: string
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null>;
+  saveProject(meta: SavedProjectMeta, files: Record<string, ProjectFileContent>): Promise<void>;
+  saveFiles(
+    projectId: string,
+    filesToMerge: Record<string, ProjectFileContent>
+  ): Promise<SavedProjectMeta | null>;
+  saveFile(
+    projectId: string,
+    relPath: string,
+    content: ProjectFileContent
+  ): Promise<SavedProjectMeta | null>;
+  deleteFile(
+    projectId: string,
+    relPath: string
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null>;
+  renameFile(
+    projectId: string,
+    oldPath: string,
+    newPath: string
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null>;
+  updateMeta(
+    projectId: string,
+    patch: Partial<Omit<SavedProjectMeta, 'id'>>
+  ): Promise<SavedProjectMeta | null>;
+  deleteProject(projectId: string): Promise<void>;
 }
 
 interface SavedProjectDataRecord {
@@ -242,7 +342,7 @@ class ProjectStorage extends StorageBase {
   }
 }
 
-class SavedProjectsStorage extends StorageBase {
+class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike {
   /**
    * Lists metadata of all saved projects sorted most recently used first
    */
@@ -253,9 +353,30 @@ class SavedProjectsStorage extends StorageBase {
       const store = tx.objectStore(STORE_SAVED_PROJECTS);
       const req = store.getAll();
       req.onsuccess = () => {
-        const items = (req.result as SavedProjectMeta[]) || [];
+        const rawItems = (req.result as Partial<SavedProjectMeta>[]) || [];
+        const items = rawItems
+          .filter((item): item is Partial<SavedProjectMeta> & { id: string; name: string } =>
+            Boolean(item && item.id && item.name)
+          )
+          .map((item) => normalizeProjectMeta(item));
         items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         resolve(items);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  /**
+   * Loads normalized metadata for a single saved project
+   */
+  public async getMeta(projectId: string): Promise<SavedProjectMeta | null> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SAVED_PROJECTS, 'readonly');
+      const req = tx.objectStore(STORE_SAVED_PROJECTS).get(projectId);
+      req.onsuccess = () => {
+        const raw = req.result as (Partial<SavedProjectMeta> & { id: string; name: string }) | undefined;
+        resolve(raw ? normalizeProjectMeta(raw) : null);
       };
       req.onerror = () => reject(req.error);
     });
@@ -274,13 +395,15 @@ class SavedProjectsStorage extends StorageBase {
       const dataReq = tx.objectStore(STORE_SAVED_PROJECT_DATA).get(id);
 
       tx.oncomplete = () => {
-        const meta = metaReq.result as SavedProjectMeta | undefined;
+        const rawMeta = metaReq.result as
+          | (Partial<SavedProjectMeta> & { id: string; name: string })
+          | undefined;
         const data = dataReq.result as SavedProjectDataRecord | undefined;
-        if (!meta || !data) {
+        if (!rawMeta || !data) {
           resolve(null);
           return;
         }
-        resolve({ meta, files: data.files || {} });
+        resolve({ meta: normalizeProjectMeta(rawMeta), files: data.files || {} });
       };
       tx.onerror = () => reject(tx.error);
     });
@@ -296,18 +419,89 @@ class SavedProjectsStorage extends StorageBase {
     const db = await this.getDB();
     const cleanedFiles: Record<string, ProjectFileContent> = {};
     for (const [rawPath, content] of Object.entries(files)) {
-      cleanedFiles[rawPath.replace(/^\/+/, '')] = content;
+      const cleanPath = rawPath.replace(/^\/+/, '');
+      if (cleanPath) cleanedFiles[cleanPath] = content;
     }
+
+    const normalizedMeta = normalizeProjectMeta({
+      ...meta,
+      fileCount: Object.keys(cleanedFiles).length,
+      scadCount: countScadFiles(cleanedFiles)
+    });
 
     return new Promise((resolve, reject) => {
       const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
-      tx.objectStore(STORE_SAVED_PROJECTS).put(meta);
+      tx.objectStore(STORE_SAVED_PROJECTS).put(normalizedMeta);
       tx.objectStore(STORE_SAVED_PROJECT_DATA).put({
-        id: meta.id,
+        id: normalizedMeta.id,
         files: cleanedFiles
       } as SavedProjectDataRecord);
 
       tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /**
+   * Helper to mutate an existing saved project's meta + files in one readwrite transaction
+   */
+  private async mutateProject(
+    projectId: string,
+    mutator: (
+      meta: SavedProjectMeta,
+      files: Record<string, ProjectFileContent>
+    ) => { meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
+      const metaStore = tx.objectStore(STORE_SAVED_PROJECTS);
+      const dataStore = tx.objectStore(STORE_SAVED_PROJECT_DATA);
+
+      const metaReq = metaStore.get(projectId);
+      const dataReq = dataStore.get(projectId);
+
+      let metaReady = false;
+      let dataReady = false;
+      let result: { meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null = null;
+
+      const tryApply = () => {
+        if (!metaReady || !dataReady) return;
+        const rawMeta = metaReq.result as
+          | (Partial<SavedProjectMeta> & { id: string; name: string })
+          | undefined;
+        const data = dataReq.result as SavedProjectDataRecord | undefined;
+        if (!rawMeta || !data) {
+          result = null;
+          return;
+        }
+        const currentMeta = normalizeProjectMeta(rawMeta);
+        const currentFiles: Record<string, ProjectFileContent> = { ...(data.files || {}) };
+        const mutated = mutator(currentMeta, currentFiles);
+        if (!mutated) {
+          result = null;
+          return;
+        }
+        const finalMeta = normalizeProjectMeta({
+          ...mutated.meta,
+          fileCount: Object.keys(mutated.files).length,
+          scadCount: countScadFiles(mutated.files)
+        });
+        metaStore.put(finalMeta);
+        dataStore.put({ id: projectId, files: mutated.files } as SavedProjectDataRecord);
+        result = { meta: finalMeta, files: mutated.files };
+      };
+
+      metaReq.onsuccess = () => {
+        metaReady = true;
+        tryApply();
+      };
+      dataReq.onsuccess = () => {
+        dataReady = true;
+        tryApply();
+      };
+
+      tx.oncomplete = () => resolve(result);
       tx.onerror = () => reject(tx.error);
     });
   }
@@ -318,48 +512,34 @@ class SavedProjectsStorage extends StorageBase {
   public async saveFiles(
     projectId: string,
     filesToMerge: Record<string, ProjectFileContent>
-  ): Promise<void> {
-    const db = await this.getDB();
-    const normalizedEntries = Object.entries(filesToMerge).map(([rawPath, content]) => [
-      rawPath.replace(/^\/+/, ''),
-      content
-    ] as const);
+  ): Promise<SavedProjectMeta | null> {
+    const normalizedEntries = Object.entries(filesToMerge)
+      .map(([rawPath, content]) => [rawPath.replace(/^\/+/, ''), content] as const)
+      .filter(([cleanPath]) => cleanPath.length > 0);
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
-      const metaStore = tx.objectStore(STORE_SAVED_PROJECTS);
-      const dataStore = tx.objectStore(STORE_SAVED_PROJECT_DATA);
+    const updated = await this.mutateProject(projectId, (meta, nextFiles) => {
+      const touchedPaths: string[] = [];
+      for (const [cleanPath, content] of normalizedEntries) {
+        nextFiles[cleanPath] = content;
+        touchedPaths.push(cleanPath);
+      }
 
-      const metaReq = metaStore.get(projectId);
-      const dataReq = dataStore.get(projectId);
-
-      metaReq.onsuccess = () => {
-        // Wait for both reads via dataReq
-      };
-      dataReq.onsuccess = () => {
-        const meta = metaReq.result as SavedProjectMeta | undefined;
-        const data = dataReq.result as SavedProjectDataRecord | undefined;
-        if (!meta || !data) return;
-
-        const nextFiles: Record<string, ProjectFileContent> = { ...(data.files || {}) };
-        for (const [cleanPath, content] of normalizedEntries) {
-          nextFiles[cleanPath] = content;
-        }
-
-        const nextMeta: SavedProjectMeta = {
-          ...meta,
-          fileCount: Object.keys(nextFiles).length,
-          scadCount: countScadFiles(nextFiles),
-          updatedAt: Date.now()
-        };
-
-        metaStore.put(nextMeta);
-        dataStore.put({ id: projectId, files: nextFiles } as SavedProjectDataRecord);
+      const nextMeta: SavedProjectMeta = {
+        ...meta,
+        updatedAt: Date.now()
       };
 
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      if (meta.storageType === 'gdrive' && touchedPaths.length > 0) {
+        const touchedSet = new Set(touchedPaths);
+        nextMeta.dirtyPaths = Array.from(new Set([...(meta.dirtyPaths || []), ...touchedPaths]));
+        nextMeta.deletedPaths = (meta.deletedPaths || []).filter((p) => !touchedSet.has(p));
+        nextMeta.syncStatus = meta.syncStatus === 'conflict' ? 'conflict' : 'dirty';
+      }
+
+      return { meta: nextMeta, files: nextFiles };
     });
+
+    return updated ? updated.meta : null;
   }
 
   /**
@@ -369,30 +549,127 @@ class SavedProjectsStorage extends StorageBase {
     projectId: string,
     relPath: string,
     content: ProjectFileContent
-  ): Promise<void> {
+  ): Promise<SavedProjectMeta | null> {
     return this.saveFiles(projectId, { [relPath]: content });
   }
 
   /**
-   * Partially updates saved project metadata (e.g. active file path or last-used timestamp)
+   * Deletes a single file inside an existing saved project
+   */
+  public async deleteFile(
+    projectId: string,
+    relPath: string
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null> {
+    const cleanPath = relPath.replace(/^\/+/, '');
+    if (!cleanPath) return null;
+
+    return this.mutateProject(projectId, (meta, nextFiles) => {
+      if (nextFiles[cleanPath] === undefined) {
+        return { meta, files: nextFiles };
+      }
+
+      delete nextFiles[cleanPath];
+
+      const nextActive =
+        meta.activeFilePath === cleanPath ? pickDefaultScadPath(nextFiles) : meta.activeFilePath;
+
+      const nextMeta: SavedProjectMeta = {
+        ...meta,
+        activeFilePath: nextActive,
+        updatedAt: Date.now()
+      };
+
+      if (meta.storageType === 'gdrive') {
+        nextMeta.dirtyPaths = (meta.dirtyPaths || []).filter((p) => p !== cleanPath);
+        const hadRemote = Boolean(meta.driveFileMap && meta.driveFileMap[cleanPath]);
+        if (hadRemote) {
+          nextMeta.deletedPaths = Array.from(new Set([...(meta.deletedPaths || []), cleanPath]));
+        }
+        nextMeta.syncStatus =
+          meta.syncStatus === 'conflict'
+            ? 'conflict'
+            : (nextMeta.dirtyPaths.length > 0 || (nextMeta.deletedPaths?.length || 0) > 0)
+            ? 'dirty'
+            : meta.syncStatus || 'synced';
+      }
+
+      return { meta: nextMeta, files: nextFiles };
+    });
+  }
+
+  /**
+   * Renames or moves a file path inside an existing saved project
+   */
+  public async renameFile(
+    projectId: string,
+    oldPath: string,
+    newPath: string
+  ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null> {
+    const cleanOld = oldPath.replace(/^\/+/, '');
+    const cleanNew = newPath.replace(/^\/+/, '');
+    if (!cleanOld || !cleanNew || cleanOld === cleanNew) return null;
+
+    return this.mutateProject(projectId, (meta, nextFiles) => {
+      const content = nextFiles[cleanOld];
+      if (content === undefined) return null;
+
+      delete nextFiles[cleanOld];
+      nextFiles[cleanNew] = content;
+
+      const nextMeta: SavedProjectMeta = {
+        ...meta,
+        activeFilePath: meta.activeFilePath === cleanOld ? cleanNew : meta.activeFilePath,
+        updatedAt: Date.now()
+      };
+
+      if (meta.storageType === 'gdrive') {
+        const nextDirty = new Set((meta.dirtyPaths || []).filter((p) => p !== cleanOld));
+        nextDirty.add(cleanNew);
+        const nextDeleted = new Set((meta.deletedPaths || []).filter((p) => p !== cleanNew));
+        if (meta.driveFileMap && meta.driveFileMap[cleanOld]) {
+          nextDeleted.add(cleanOld);
+        }
+        nextMeta.dirtyPaths = Array.from(nextDirty);
+        nextMeta.deletedPaths = Array.from(nextDeleted);
+        nextMeta.syncStatus = meta.syncStatus === 'conflict' ? 'conflict' : 'dirty';
+      }
+
+      return { meta: nextMeta, files: nextFiles };
+    });
+  }
+
+  /**
+   * Partially updates saved project metadata (e.g. name, active file path, sync status)
    */
   public async updateMeta(
     projectId: string,
-    patch: Partial<Pick<SavedProjectMeta, 'name' | 'activeFilePath' | 'updatedAt'>>
-  ): Promise<void> {
+    patch: Partial<Omit<SavedProjectMeta, 'id'>>
+  ): Promise<SavedProjectMeta | null> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_SAVED_PROJECTS, 'readwrite');
       const store = tx.objectStore(STORE_SAVED_PROJECTS);
       const req = store.get(projectId);
+      let updated: SavedProjectMeta | null = null;
 
       req.onsuccess = () => {
-        const existing = req.result as SavedProjectMeta | undefined;
-        if (!existing) return;
-        store.put({ ...existing, ...patch });
+        const raw = req.result as
+          | (Partial<SavedProjectMeta> & { id: string; name: string })
+          | undefined;
+        if (!raw) {
+          updated = null;
+          return;
+        }
+        const existing = normalizeProjectMeta(raw);
+        updated = normalizeProjectMeta({
+          ...existing,
+          ...patch,
+          id: existing.id
+        });
+        store.put(updated);
       };
 
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => resolve(updated);
       tx.onerror = () => reject(tx.error);
     });
   }

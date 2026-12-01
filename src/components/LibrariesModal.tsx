@@ -48,26 +48,38 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
     onLibrariesChanged();
   };
 
+  const saveFetchedTree = async (
+    files: Array<{ localPath: string; content: string; source: string }>
+  ) => {
+    const bySource = new Map<string, Record<string, string>>();
+    for (const f of files) {
+      let bucket = bySource.get(f.source);
+      if (!bucket) {
+        bucket = {};
+        bySource.set(f.source, bucket);
+      }
+      bucket[f.localPath] = f.content;
+    }
+    for (const [source, filesMap] of bySource.entries()) {
+      await libraryStorage.saveFiles(filesMap, source);
+    }
+  };
+
   const handleInstallKnown = async (lib: (typeof KNOWN_LIBRARIES)[0]) => {
     setInstallingName(lib.matchPrefix);
     setErrorMsg(null);
     try {
-      if (lib.matchPrefix === 'Chamfers-for-OpenSCAD') {
-        const res = await libraryResolver.fetchInclude('Chamfers-for-OpenSCAD/Chamfer.scad');
-        if (res) {
-          await libraryStorage.saveFile(res.localPath, res.content, res.source);
-        }
-      } else if (lib.matchPrefix === 'BOSL2') {
-        const res = await libraryResolver.fetchInclude('BOSL2/std.scad');
-        if (res) {
-          await libraryStorage.saveFile(res.localPath, res.content, res.source);
-        }
-      } else {
-        const res = await libraryResolver.fetchInclude(`${lib.matchPrefix}/${lib.matchPrefix}.scad`);
-        if (res) {
-          await libraryStorage.saveFile(res.localPath, res.content, res.source);
-        }
-      }
+      const entryPath =
+        lib.matchPrefix === 'Chamfers-for-OpenSCAD'
+          ? 'Chamfers-for-OpenSCAD/Chamfer.scad'
+          : lib.matchPrefix === 'BOSL2'
+          ? 'BOSL2/std.scad'
+          : lib.matchPrefix === 'round-anything'
+          ? 'round-anything/polyround.scad'
+          : `${lib.matchPrefix}/${lib.matchPrefix}.scad`;
+
+      const fetched = await libraryResolver.fetchIncludeTree(entryPath);
+      await saveFetchedTree(fetched);
       await loadList();
       onLibrariesChanged();
     } catch (err: any) {
@@ -83,11 +95,8 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
     setErrorMsg(null);
     try {
       const path = customRepo.trim().replace(/^https?:\/\/github\.com\//, '');
-      const res = await libraryResolver.fetchInclude(path);
-      if (!res) {
-        throw new Error('Pfad konnte nicht aufgelöst werden. Format: Owner/Repo/file.scad');
-      }
-      await libraryStorage.saveFile(res.localPath, res.content, res.source);
+      const fetched = await libraryResolver.fetchIncludeTree(path);
+      await saveFetchedTree(fetched);
       setCustomRepo('');
       await loadList();
       onLibrariesChanged();
@@ -182,7 +191,9 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
             </div>
             <div className="grid grid-cols-1 gap-2">
               {KNOWN_LIBRARIES.map((lib) => {
-                const isInstalled = libraries.some((l) => l.path.startsWith(lib.matchPrefix));
+                const isInstalled = libraries.some((l) =>
+                  l.path.toLowerCase().startsWith(lib.matchPrefix.toLowerCase())
+                );
                 const isBusy = installingName === lib.matchPrefix;
 
                 return (

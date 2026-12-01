@@ -7,7 +7,16 @@ import { Eye, Grid, Maximize2, RotateCcw, Box, Layers } from 'lucide-react';
 interface Viewport3DProps {
   stlBuffer: ArrayBuffer | null;
   isRendering?: boolean;
+  modelKey?: string;
 }
+
+interface SavedCameraState {
+  modelKey: string;
+  position: [number, number, number];
+  target: [number, number, number];
+}
+
+let lastCameraState: SavedCameraState | null = null;
 
 function readBoolStorage(key: string, fallback: boolean): boolean {
   try {
@@ -18,7 +27,7 @@ function readBoolStorage(key: string, fallback: boolean): boolean {
   return fallback;
 }
 
-export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }) => {
+export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering, modelKey = '' }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -28,6 +37,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
   const edgesRef = useRef<THREE.LineSegments | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
   const axesRef = useRef<THREE.AxesHelper | null>(null);
+  const modelKeyRef = useRef(modelKey);
+  modelKeyRef.current = modelKey;
+  const hasFittedModelKeyRef = useRef<string | null>(null);
 
   const [wireframe, setWireframe] = useState(() => readBoolStorage('webscad_viewport_wireframe', false));
   const [showGrid, setShowGrid] = useState(() => readBoolStorage('webscad_viewport_show_grid', true));
@@ -39,6 +51,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
   wireframeRef.current = wireframe;
   showGridRef.current = showGrid;
   showEdgesRef.current = showEdges;
+
+  const persistCameraState = useCallback(() => {
+    if (hasFittedModelKeyRef.current === null || !cameraRef.current || !controlsRef.current) return;
+    const pos = cameraRef.current.position;
+    const tgt = controlsRef.current.target;
+    lastCameraState = {
+      modelKey: hasFittedModelKeyRef.current,
+      position: [pos.x, pos.y, pos.z],
+      target: [tgt.x, tgt.y, tgt.z]
+    };
+  }, []);
 
   // Persist viewport display toggles across tab switches & reloads
   useEffect(() => {
@@ -137,6 +160,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
     controls.minDistance = 2;
     controlsRef.current = controls;
 
+    // Restore saved camera state across remounts (e.g. tab switches) for the same model
+    const initialModelKey = modelKeyRef.current || '';
+    if (lastCameraState && lastCameraState.modelKey === initialModelKey) {
+      hasFittedModelKeyRef.current = initialModelKey;
+      camera.position.set(...lastCameraState.position);
+      controls.target.set(...lastCameraState.target);
+      camera.updateProjectionMatrix();
+      controls.update();
+    } else {
+      hasFittedModelKeyRef.current = null;
+    }
+
+    const handleControlsChange = () => {
+      persistCameraState();
+    };
+    controls.addEventListener('change', handleControlsChange);
+
     // Lighting (OpenSCAD style amber / studio lighting)
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
     scene.add(ambientLight);
@@ -189,6 +229,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
     return () => {
       cancelAnimationFrame(animId);
       resizeObserver.disconnect();
+      controls.removeEventListener('change', handleControlsChange);
       if (edgesRef.current) {
         edgesRef.current.parent?.remove(edgesRef.current);
         edgesRef.current.geometry.dispose();
@@ -212,7 +253,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [persistCameraState]);
 
   // Sync grid & axes visibility with persisted showGrid toggle
   useEffect(() => {
@@ -261,12 +302,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
 
       syncEdgesOnMesh(mesh, showEdgesRef.current, wireframeRef.current);
 
-      // Auto-fit camera to model
-      fitCameraToMesh(geometry);
+      // Auto-fit camera only once per loaded model; keep user view on re-renders
+      const resolvedKey = modelKey || '';
+      if (hasFittedModelKeyRef.current !== resolvedKey) {
+        fitCameraToMesh(geometry);
+        hasFittedModelKeyRef.current = resolvedKey;
+        persistCameraState();
+      }
     } catch (err) {
       console.error('Error loading STL mesh into Three.js:', err);
     }
-  }, [stlBuffer, fitCameraToMesh, syncEdgesOnMesh]);
+  }, [stlBuffer, modelKey, fitCameraToMesh, syncEdgesOnMesh, persistCameraState]);
 
   // Apply wireframe & edge display toggles in-place without resetting camera
   useEffect(() => {
@@ -303,11 +349,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({ stlBuffer, isRendering }
     cameraRef.current.up.set(0, 0, 1);
     cameraRef.current.updateProjectionMatrix();
     controlsRef.current.update();
+    persistCameraState();
   };
 
   const handleResetCamera = () => {
     if (meshRef.current) {
       fitCameraToMesh(meshRef.current.geometry);
+      persistCameraState();
     }
   };
 

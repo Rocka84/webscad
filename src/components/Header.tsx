@@ -1,17 +1,34 @@
 import React from 'react';
-import { Play, Share2, Download, FolderOpen, Terminal, Upload, BookOpen, FolderTree } from 'lucide-react';
-import { SavedProjectMeta } from '../services/libraryStorage';
+import {
+  Play,
+  Share2,
+  Download,
+  FolderOpen,
+  Terminal,
+  BookOpen,
+  PanelLeft,
+  HardDrive,
+  Cloud,
+  RefreshCw,
+  Archive,
+  AlertTriangle,
+  ChevronDown
+} from 'lucide-react';
+import { ProjectMeta } from '../services/libraryStorage';
 
 interface HeaderProps {
-  projectName: string;
-  onProjectNameChange: (name: string) => void;
+  activeProjectMeta: ProjectMeta | null;
+  projectFilesCount: number;
+  isSidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  isSyncing: boolean;
+  onSyncNow: () => void;
   isRendering: boolean;
   isWasmReady: boolean;
   onRender: () => void;
-  onOpenTemplates: () => void;
-  onOpenFileClick: () => void;
-  onOpenFolderClick: () => void;
+  onOpenProjectsHub: () => void;
   onOpenLibraries: () => void;
+  onExportProjectZip: () => void;
   onExportSTL: () => void;
   onExport3MF: () => void;
   onExportSCAD: () => void;
@@ -20,23 +37,21 @@ interface HeaderProps {
   hasErrors: boolean;
   hasWarnings?: boolean;
   durationMs?: number;
-  projectFilesCount?: number;
-  onOpenProjectFiles?: () => void;
-  savedProjects?: SavedProjectMeta[];
-  activeProjectId?: string;
-  onOpenSavedProject?: (projectId: string) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
-  projectName,
-  onProjectNameChange,
+  activeProjectMeta,
+  projectFilesCount,
+  isSidebarOpen,
+  onToggleSidebar,
+  isSyncing,
+  onSyncNow,
   isRendering,
   isWasmReady,
   onRender,
-  onOpenTemplates,
-  onOpenFileClick,
-  onOpenFolderClick,
+  onOpenProjectsHub,
   onOpenLibraries,
+  onExportProjectZip,
   onExportSTL,
   onExport3MF,
   onExportSCAD,
@@ -44,32 +59,58 @@ export const Header: React.FC<HeaderProps> = ({
   toggleConsole,
   hasErrors,
   hasWarnings,
-  durationMs,
-  projectFilesCount,
-  onOpenProjectFiles,
-  savedProjects,
-  activeProjectId,
-  onOpenSavedProject
+  durationMs
 }) => {
   const [showExportMenu, setShowExportMenu] = React.useState(false);
-  const [showOpenMenu, setShowOpenMenu] = React.useState(false);
+
+  const isGDrive = activeProjectMeta?.storageType === 'gdrive';
+  const syncStatus = isSyncing ? 'syncing' : activeProjectMeta?.syncStatus || 'local';
 
   return (
-    <header className="flex items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 shrink-0 select-none">
-      {/* Brand & Project Name */}
-      <div className="flex items-center gap-2 min-w-0">
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-amber-700 flex items-center justify-center text-slate-950 font-bold shadow-md shadow-amber-500/20 shrink-0">
+    <header className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 bg-slate-900 border-b border-slate-800 shrink-0 select-none">
+      {/* Left: Sidebar Toggle, Brand & Active Project Switcher */}
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          title={isSidebarOpen ? 'Projekt-Explorer ausblenden' : 'Projekt-Explorer öffnen'}
+          className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 shrink-0 border ${
+            isSidebarOpen
+              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+              : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700/60'
+          }`}
+        >
+          <PanelLeft className="w-4 h-4" />
+        </button>
+
+        <div className="hidden sm:flex w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-amber-700 items-center justify-center text-slate-950 font-bold shadow-md shadow-amber-500/20 shrink-0">
           <span className="font-mono text-xs font-black tracking-tight">WS</span>
         </div>
 
-        <div className="flex flex-col min-w-0">
-          <input
-            type="text"
-            value={projectName}
-            onChange={(e) => onProjectNameChange(e.target.value)}
-            className="bg-transparent text-sm font-semibold text-slate-100 hover:bg-slate-800/60 focus:bg-slate-800 focus:outline-none rounded px-1.5 py-0.5 border border-transparent focus:border-slate-700 max-w-[95px] sm:max-w-[180px] truncate"
-          />
-          <div className="flex items-center gap-1.5 px-1.5">
+        <div className="flex flex-col min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={onOpenProjectsHub}
+            title="Projekt wechseln oder verwalten"
+            className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-slate-800/80 text-left min-w-0 max-w-full transition-colors group"
+          >
+            {isGDrive ? (
+              <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            ) : (
+              <HardDrive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            )}
+            <span className="text-xs sm:text-sm font-semibold text-slate-100 group-hover:text-amber-200 truncate">
+              {activeProjectMeta?.name || 'WebSCAD'}
+            </span>
+            {projectFilesCount > 1 && (
+              <span className="hidden md:inline text-[10px] font-mono text-slate-400 bg-slate-800 px-1.5 py-0.2 rounded shrink-0">
+                {projectFilesCount}
+              </span>
+            )}
+            <ChevronDown className="w-3 h-3 text-slate-500 group-hover:text-slate-300 shrink-0" />
+          </button>
+
+          <div className="flex items-center gap-1.5 px-1.5 min-w-0">
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 isWasmReady ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
@@ -79,161 +120,100 @@ export const Header: React.FC<HeaderProps> = ({
               {isRendering
                 ? 'Rendern...'
                 : durationMs !== undefined
-                ? `${durationMs}ms (Manifold)`
+                ? `${durationMs}ms`
                 : isWasmReady
                 ? 'WASM Bereit'
                 : 'Laden...'}
             </span>
+            {isGDrive && (
+              <>
+                <span className="text-slate-600 text-[10px]">•</span>
+                <span
+                  className={`text-[10px] font-mono truncate ${
+                    syncStatus === 'conflict' || syncStatus === 'error'
+                      ? 'text-red-400'
+                      : syncStatus === 'dirty' || syncStatus === 'syncing'
+                      ? 'text-amber-300'
+                      : 'text-cyan-300'
+                  }`}
+                >
+                  {syncStatus === 'syncing'
+                    ? 'Sync...'
+                    : syncStatus === 'dirty'
+                    ? 'Ungespeichert'
+                    : syncStatus === 'conflict'
+                    ? 'Konflikt!'
+                    : syncStatus === 'error'
+                    ? 'Sync-Fehler'
+                    : 'Drive Sync'}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Primary Actions */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        {projectFilesCount !== undefined && projectFilesCount > 0 && (
+      {/* Right: Primary IDE Actions */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Manual Drive Sync Button (only when active project is in Google Drive) */}
+        {isGDrive && (
           <button
             type="button"
-            onClick={onOpenProjectFiles}
-            title={`Datei wechseln (${projectFilesCount} Projektdateien)`}
-            className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 active:scale-95 transition-all text-xs font-semibold shrink-0"
+            onClick={onSyncNow}
+            disabled={isSyncing}
+            title={
+              syncStatus === 'conflict'
+                ? 'Sync-Konflikte lösen'
+                : syncStatus === 'error'
+                ? activeProjectMeta?.lastSyncError || 'Synchronisation erneut versuchen'
+                : 'Mit Google Drive synchronisieren'
+            }
+            className={`w-9 h-9 rounded-xl transition-all active:scale-95 relative flex items-center justify-center border ${
+              syncStatus === 'conflict' || syncStatus === 'error'
+                ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                : syncStatus === 'dirty'
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-transparent'
+            }`}
           >
-            <FolderTree className="w-4 h-4 shrink-0" />
-            <span className="hidden md:inline">Datei wechseln</span>
-            <span className="text-[11px] font-mono bg-cyan-500/20 px-1.5 rounded-md text-cyan-200">
-              {projectFilesCount}
-            </span>
+            {syncStatus === 'conflict' ? (
+              <AlertTriangle className="w-4 h-4" />
+            ) : (
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+            )}
+            {syncStatus === 'dirty' && !isSyncing && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
+            )}
           </button>
         )}
 
-        {/* Open Menu (File / ZIP / Folder / Google Drive) */}
-        <div className="relative">
-          <button
-            onClick={() => setShowOpenMenu(!showOpenMenu)}
-            title="Projekt oder Datei öffnen (auch Google Drive)"
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 active:scale-95 transition-all flex items-center gap-1"
-          >
-            <Upload className="w-4 h-4" />
-          </button>
-
-          {showOpenMenu && (
-            <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-56 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 z-50 text-xs">
-              <button
-                onClick={() => {
-                  setShowOpenMenu(false);
-                  onOpenFileClick();
-                }}
-                className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
-              >
-                <div>
-                  <div className="font-medium text-amber-300">.scad oder .zip öffnen</div>
-                  <div className="text-[10px] text-slate-400">Auch Google Drive</div>
-                </div>
-                <span className="text-[10px] text-slate-500 font-mono">Datei</span>
-              </button>
-              <button
-                onClick={() => {
-                  setShowOpenMenu(false);
-                  onOpenFolderClick();
-                }}
-                className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
-              >
-                <div>
-                  <div className="font-medium text-cyan-300">Projektordner öffnen</div>
-                  <div className="text-[10px] text-slate-400">Mit Unterordnern</div>
-                </div>
-                <span className="text-[10px] text-slate-500 font-mono">Ordner</span>
-              </button>
-              {projectFilesCount !== undefined && projectFilesCount > 0 && (
-                <button
-                  onClick={() => {
-                    setShowOpenMenu(false);
-                    onOpenProjectFiles?.();
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between border-t border-slate-800/80"
-                >
-                  <div>
-                    <div className="font-medium text-amber-300">Projekt-Dateien ({projectFilesCount})</div>
-                    <div className="text-[10px] text-slate-400">Datei wechseln & durchsuchen</div>
-                  </div>
-                  <span className="text-[10px] text-amber-500 font-mono">Dateien</span>
-                </button>
-              )}
-              {savedProjects && savedProjects.length > 0 && (
-                <div className="border-t border-slate-800 mt-1 pt-1">
-                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 font-mono">
-                    Gespeicherte Projekte
-                  </div>
-                  {savedProjects.slice(0, 5).map((proj) => {
-                    const isActive = proj.id === activeProjectId;
-                    return (
-                      <button
-                        key={proj.id}
-                        onClick={() => {
-                          setShowOpenMenu(false);
-                          onOpenSavedProject?.(proj.id);
-                        }}
-                        className="w-full text-left px-3 py-1.5 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                              isActive ? 'bg-emerald-400' : 'bg-slate-600'
-                            }`}
-                          />
-                          <span
-                            className={`truncate font-medium ${
-                              isActive ? 'text-cyan-300' : 'text-slate-200'
-                            }`}
-                          >
-                            {proj.name}
-                          </span>
-                        </div>
-                        <span className="text-[10px] text-slate-500 font-mono shrink-0">
-                          {proj.fileCount}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {savedProjects.length > 5 && (
-                    <button
-                      onClick={() => {
-                        setShowOpenMenu(false);
-                        onOpenTemplates();
-                      }}
-                      className="w-full text-left px-3 py-1.5 hover:bg-slate-800 text-cyan-400 text-[11px] font-medium"
-                    >
-                      Alle Projekte anzeigen ({savedProjects.length})...
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        {/* Projects Hub */}
+        <button
+          type="button"
+          onClick={onOpenProjectsHub}
+          title="Projekt-Hub (Projekte anlegen, exportieren & verschieben)"
+          className="w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95 transition-all flex items-center justify-center gap-1.5 text-xs font-medium"
+        >
+          <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
+          <span className="hidden md:inline">Projekte</span>
+        </button>
 
         {/* Dynamic Libraries Manager */}
         <button
+          type="button"
           onClick={onOpenLibraries}
           title="Bibliotheken & Module verwalten"
-          className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all"
+          className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all flex items-center justify-center"
         >
           <BookOpen className="w-4 h-4" />
         </button>
 
-        {/* Templates */}
-        <button
-          onClick={onOpenTemplates}
-          title="Vorlagen & Projekte"
-          className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all"
-        >
-          <FolderOpen className="w-4 h-4" />
-        </button>
-
         {/* Console / Log Drawer */}
         <button
+          type="button"
           onClick={toggleConsole}
           title="Konsole & Logs"
-          className={`p-2 rounded-xl transition-all active:scale-95 relative ${
+          className={`w-9 h-9 rounded-xl transition-all active:scale-95 relative flex items-center justify-center ${
             hasErrors
               ? 'bg-red-500/20 text-red-400 border border-red-500/40'
               : hasWarnings
@@ -242,84 +222,109 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <Terminal className="w-4 h-4" />
-          {hasErrors && (
-            <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" />
-          )}
+          {hasErrors && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500" />}
           {!hasErrors && hasWarnings && (
-            <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-400" />
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
           )}
         </button>
 
-        {/* Share & Export */}
+        {/* Export & Share */}
         <div className="relative">
           <button
-            onClick={() => setShowExportMenu(!showExportMenu)}
+            type="button"
+            onClick={() => setShowExportMenu((prev) => !prev)}
             title="Exportieren & Teilen"
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all"
+            className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all flex items-center justify-center"
           >
             <Download className="w-4 h-4" />
           </button>
 
           {showExportMenu && (
-            <div className="absolute right-0 mt-2 w-44 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 z-50 text-xs">
-              <button
-                onClick={() => {
-                  onExportSTL();
-                  setShowExportMenu(false);
-                }}
-                className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
-              >
-                <span>STL Datei (.stl)</span>
-                <span className="text-[10px] text-amber-400 font-mono">3D-Druck</span>
-              </button>
-              <button
-                onClick={() => {
-                  onExport3MF();
-                  setShowExportMenu(false);
-                }}
-                className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
-              >
-                <span>3MF Datei (.3mf)</span>
-                <span className="text-[10px] text-cyan-400 font-mono">Modern</span>
-              </button>
-              <button
-                onClick={() => {
-                  onExportSCAD();
-                  setShowExportMenu(false);
-                }}
-                className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
-              >
-                <span>OpenSCAD (.scad)</span>
-                <span className="text-[10px] text-slate-400 font-mono">Code</span>
-              </button>
-              <div className="h-[1px] bg-slate-800 my-1" />
-              <button
-                onClick={() => {
-                  onShare();
-                  setShowExportMenu(false);
-                }}
-                className="w-full text-left px-3 py-2 hover:bg-slate-800 text-amber-300 flex items-center gap-2"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <span>Teilen / Slicer</span>
-              </button>
-            </div>
+            <>
+              <div
+                onClick={() => setShowExportMenu(false)}
+                className="fixed inset-0 z-40"
+              />
+              <div className="absolute right-0 mt-2 w-56 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 z-50 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportProjectZip();
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-2.5 hover:bg-slate-800 text-amber-300 flex items-center justify-between font-semibold"
+                >
+                  <span className="flex items-center gap-2">
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Gesamtes Projekt (.zip)</span>
+                  </span>
+                  <span className="text-[10px] text-amber-400/80 font-mono">Archiv</span>
+                </button>
+                <div className="h-[1px] bg-slate-800 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportSTL();
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
+                >
+                  <span>STL Datei (.stl)</span>
+                  <span className="text-[10px] text-amber-400 font-mono">3D-Druck</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExport3MF();
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
+                >
+                  <span>3MF Datei (.3mf)</span>
+                  <span className="text-[10px] text-cyan-400 font-mono">Modern</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportSCAD();
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
+                >
+                  <span>Aktive Datei (.scad)</span>
+                  <span className="text-[10px] text-slate-400 font-mono">Code</span>
+                </button>
+                <div className="h-[1px] bg-slate-800 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onShare();
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-cyan-300 flex items-center gap-2"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Teilen / Slicer</span>
+                </button>
+              </div>
+            </>
           )}
         </div>
 
         {/* Big Render Button */}
         <button
+          type="button"
           onClick={onRender}
           disabled={isRendering || !isWasmReady}
           title="Rendern (F6)"
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
+          className={`flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
             isRendering || !isWasmReady
               ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
               : 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-amber-500/25'
           }`}
         >
           <Play className="w-3.5 h-3.5 fill-current" />
-          <span>Render</span>
+          <span className="hidden xs:inline sm:inline">Render</span>
         </button>
       </div>
     </header>

@@ -1,0 +1,169 @@
+import React, { useState, useEffect } from 'react';
+import { X, AlertTriangle, HardDrive, Cloud, Copy, Loader2 } from 'lucide-react';
+import { ConflictResolution, SyncConflictItem } from '../services/projectRepository';
+
+interface SyncConflictModalProps {
+  isOpen: boolean;
+  projectName: string;
+  conflicts: SyncConflictItem[];
+  onClose: () => void;
+  onResolve: (resolutions: Record<string, ConflictResolution>) => Promise<void>;
+}
+
+export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
+  isOpen,
+  projectName,
+  conflicts,
+  onClose,
+  onResolve
+}) => {
+  const [choices, setChoices] = useState<Record<string, ConflictResolution>>({});
+  const [isApplying, setIsApplying] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      const initial: Record<string, ConflictResolution> = {};
+      for (const c of conflicts) {
+        initial[c.path] = 'both';
+      }
+      setChoices(initial);
+      setIsApplying(false);
+      setErrorMsg(null);
+    }
+  }, [isOpen, conflicts]);
+
+  if (!isOpen || conflicts.length === 0) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsApplying(true);
+    setErrorMsg(null);
+    try {
+      await onResolve(choices);
+      onClose();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Konfliktlösung fehlgeschlagen.');
+    } finally {
+      setIsApplying(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+      <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        {/* Header */}
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 shrink-0">
+          <div className="flex items-center gap-2 text-red-300 font-semibold text-sm">
+            <AlertTriangle className="w-4 h-4 text-red-400" />
+            <span>Sync-Konflikte in „{projectName}“</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isApplying}
+            className="w-8 h-8 hover:bg-slate-800 text-slate-400 rounded-lg flex items-center justify-center disabled:opacity-40"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+          <p className="text-slate-300 leading-relaxed">
+            Folgende Dateien wurden sowohl lokal als auch auf Google Drive geändert. Wähle pro Datei
+            aus, welche Version erhalten bleiben soll:
+          </p>
+
+          <div className="space-y-2.5">
+            {conflicts.map((conflict) => {
+              const selected = choices[conflict.path] || 'both';
+              return (
+                <div
+                  key={conflict.path}
+                  className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-amber-300 truncate">
+                      {conflict.path}
+                    </span>
+                    {conflict.remoteModifiedTime && (
+                      <span className="text-[10px] text-slate-500 font-mono shrink-0">
+                        Drive: {new Date(conflict.remoteModifiedTime).toLocaleString('de-DE')}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setChoices((prev) => ({ ...prev, [conflict.path]: 'local' }))}
+                      className={`h-9 px-2 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1 transition-colors ${
+                        selected === 'local'
+                          ? 'bg-amber-500/20 border-amber-500 text-amber-200 font-semibold'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Lokal behalten</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setChoices((prev) => ({ ...prev, [conflict.path]: 'remote' }))}
+                      className={`h-9 px-2 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1 transition-colors ${
+                        selected === 'remote'
+                          ? 'bg-cyan-500/20 border-cyan-500 text-cyan-200 font-semibold'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Cloud className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Drive laden</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setChoices((prev) => ({ ...prev, [conflict.path]: 'both' }))}
+                      className={`h-9 px-2 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1 transition-colors ${
+                        selected === 'both'
+                          ? 'bg-emerald-500/20 border-emerald-500 text-emerald-200 font-semibold'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Beide behalten</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {errorMsg && (
+            <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-300">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isApplying}
+              className="h-9 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
+            >
+              Später
+            </button>
+            <button
+              type="submit"
+              disabled={isApplying}
+              className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5"
+            >
+              {isApplying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Konflikte lösen</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

@@ -56,6 +56,7 @@ interface ExtractParamsSuccess {
   type: 'params-success';
   id: string;
   parameters: OpenScadParamSchema[];
+  stderr: string;
 }
 
 interface CompileError {
@@ -226,7 +227,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
       (self as unknown as Worker).postMessage({
         type: 'params-success',
         id,
-        parameters
+        parameters,
+        stderr: capturedStderr
       } as ExtractParamsSuccess);
     } catch (err: any) {
       (self as unknown as Worker).postMessage({

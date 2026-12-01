@@ -5,19 +5,26 @@ import { CodeEditor } from './components/CodeEditor';
 import { Customizer, DESIGN_DEFAULTS_ID } from './components/Customizer';
 import { Header } from './components/Header';
 import { ConsoleDrawer } from './components/ConsoleDrawer';
-import { TemplatesModal } from './components/TemplatesModal';
 import { LibrariesModal } from './components/LibrariesModal';
-import { ProjectFilesModal } from './components/ProjectFilesModal';
+import { ProjectSidebar } from './components/ProjectSidebar';
+import { ProjectsHubModal } from './components/ProjectsHubModal';
+import { MoveProjectModal } from './components/MoveProjectModal';
+import { DriveSettingsModal } from './components/DriveSettingsModal';
+import { SyncConflictModal } from './components/SyncConflictModal';
 import { TEMPLATES, Template } from './data/templates';
 import { openscadService, OpenScadParamSchema } from './services/openscad';
 import {
   libraryStorage,
   projectStorage,
   savedProjectsStorage,
-  SavedProjectMeta,
+  ProjectMeta,
+  ProjectStorageType,
   SavedProjectKind
 } from './services/libraryStorage';
-import { libraryResolver } from './services/libraryResolver';
+import {
+  libraryResolver,
+  extractMissingIncludesFromLog
+} from './services/libraryResolver';
 import {
   ProjectFileContent,
   isSupportedProjectFile,
@@ -28,9 +35,23 @@ import {
   findCompanionPresetJson,
   stripCommonRootFolder,
   makeProjectId,
-  findExistingProjectId,
   countScadFiles
 } from './services/projectUtils';
+import { buildOpenScadImportSnippet, validateRelativePath } from './services/fileTreeUtils';
+import { exportSingleFile, downloadBlob } from './services/projectExport';
+import {
+  DriveAuthError,
+  DriveAuthState,
+  GoogleDriveConfig,
+  googleDriveClient
+} from './services/googleDrive';
+import {
+  ConflictResolution,
+  MoveProgress,
+  ProjectListItem,
+  SyncConflictItem,
+  projectRepository
+} from './services/projectRepository';
 import {
   Code2,
   Box,
@@ -43,7 +64,8 @@ import {
   X,
   Loader2,
   BookmarkCheck,
-  FileCode
+  FileCode,
+  Cloud
 } from 'lucide-react';
 
 type ViewMode = 'split' | 'code' | '3d' | 'customizer';
@@ -57,19 +79,25 @@ interface QueuedRender {
   paramValues: Record<string, string>;
 }
 
+const DEFAULT_BLANK_SCAD =
+  '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
+
 export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('stacked');
-  const [projectName, setProjectName] = useState('MeineBox');
-  const [code, setCode] = useState(TEMPLATES[0].code);
-  const [activeFilePath, setActiveFilePath] = useState<string>('');
-  const [projectFiles, setProjectFiles] = useState<Record<string, ProjectFileContent>>({});
-  const [savedProjects, setSavedProjects] = useState<SavedProjectMeta[]>([]);
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
+
+  const [projectsList, setProjectsList] = useState<ProjectListItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [activeProjectMeta, setActiveProjectMeta] = useState<ProjectMeta | null>(null);
+  const [activeFilePath, setActiveFilePath] = useState<string>('main.scad');
+  const [projectFiles, setProjectFiles] = useState<Record<string, ProjectFileContent>>({});
+  const [code, setCode] = useState(TEMPLATES[0].code);
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
+  const [stlModelKey, setStlModelKey] = useState<string>('');
 
-  // Native OpenSCAD Customizer Schema, Profiles & Active Overrides
+  // Customizer Schema, Profiles & Active Overrides
   const [paramDefs, setParamDefs] = useState<OpenScadParamSchema[]>([]);
   const [isLoadingParams, setIsLoadingParams] = useState(false);
   const [parameterSets, setParameterSets] = useState<Record<string, Record<string, string>>>({});
@@ -77,33 +105,68 @@ export function App() {
   const [activeParamValues, setActiveParamValues] = useState<Record<string, string>>({});
   const [companionJsonPath, setCompanionJsonPath] = useState<string>('');
 
+  // Engine & Storage Readiness
   const [isWasmReady, setIsWasmReady] = useState(openscadService.ready);
   const [isStorageReady, setIsStorageReady] = useState(false);
   const [isRendering, setIsRendering] = useState(false);
   const [stdout, setStdout] = useState('');
   const [stderr, setStderr] = useState('');
   const [durationMs, setDurationMs] = useState<number | undefined>(undefined);
+
+  // Modals & Drawers
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
-  const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
+  const [isProjectsHubOpen, setIsProjectsHubOpen] = useState(false);
   const [isLibrariesOpen, setIsLibrariesOpen] = useState(false);
-  const [isProjectFilesOpen, setIsProjectFilesOpen] = useState(false);
+  const [isDriveSettingsOpen, setIsDriveSettingsOpen] = useState(false);
+  const [moveTargetProject, setMoveTargetProject] = useState<ProjectListItem | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Missing Include notification state
-  const [missingInclude, setMissingInclude] = useState<string | null>(null);
-  const [isResolvingInclude, setIsResolvingInclude] = useState(false);
+  // Google Drive & Sync state
+  const [driveConfig, setDriveConfig] = useState<GoogleDriveConfig>(() =>
+    googleDriveClient.getConfig()
+  );
+  const [driveAuth, setDriveAuth] = useState<DriveAuthState>(() =>
+    googleDriveClient.getAuthState()
+  );
+  const [isDiscoveringDrive, setIsDiscoveringDrive] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [loadingProjectId, setLoadingProjectId] = useState<string | null>(null);
+  const [hubTransferMessage, setHubTransferMessage] = useState<string | null>(null);
+  const [driveAuthExpiredNotice, setDriveAuthExpiredNotice] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState<{
+    projectId: string;
+    projectName: string;
+    items: SyncConflictItem[];
+  } | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
+  // Missing Include / Library state
+  const [missingIncludes, setMissingIncludes] = useState<string[]>([]);
+  const [isResolvingInclude, setIsResolvingInclude] = useState(false);
+  const [resolveProgressText, setResolveProgressText] = useState<string | null>(null);
+
+  // Hidden inputs & refs
+  const addFilesInputRef = useRef<HTMLInputElement>(null);
+  const newProjectFileInputRef = useRef<HTMLInputElement>(null);
+  const newProjectFolderInputRef = useRef<HTMLInputElement>(null);
+  const importTargetStorageRef = useRef<ProjectStorageType>('browser');
+
   const toastTimerRef = useRef<number | null>(null);
   const paramSeqRef = useRef(0);
   const extractDebounceRef = useRef<number | null>(null);
   const fileSaveDebounceRef = useRef<number | null>(null);
+  const autoSyncDebounceRef = useRef<number | null>(null);
   const isRenderingRef = useRef(false);
   const pendingRenderRef = useRef<QueuedRender | null>(null);
 
-  const showToast = (msg: string) => {
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+  const activeProjectMetaRef = useRef(activeProjectMeta);
+  activeProjectMetaRef.current = activeProjectMeta;
+
+  const projectDisplayName = activeProjectMeta?.name || 'MeineBox';
+
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -112,9 +175,8 @@ export function App() {
       setToastMessage(null);
       toastTimerRef.current = null;
     }, 3500);
-  };
+  }, []);
 
-  // Load persistent libraries from IndexedDB
   const refreshLibraries = useCallback(async () => {
     try {
       const libs = await libraryStorage.getAllFiles();
@@ -126,223 +188,34 @@ export function App() {
     }
   }, []);
 
-  // Refresh saved project metadata list from IndexedDB
-  const refreshSavedProjects = useCallback(async () => {
+  const refreshProjectsList = useCallback(async (discoverDrive = false) => {
+    if (discoverDrive) setIsDiscoveringDrive(true);
     try {
-      const list = await savedProjectsStorage.list();
-      setSavedProjects(list);
+      const list = await projectRepository.listAllProjects({ discoverDrive });
+      setProjectsList(list);
+      const curId = activeProjectIdRef.current;
+      if (curId) {
+        const updatedCur = list.find((p) => p.id === curId && !p.isRemoteOnly);
+        if (updatedCur) setActiveProjectMeta(updatedCur);
+      }
       return list;
     } catch (e) {
-      console.error('Failed to list saved projects:', e);
-      return [];
-    }
-  }, []);
-
-  // Coordinated initialization from IndexedDB + LocalStorage (no race conditions)
-  useEffect(() => {
-    async function initStorage() {
-      try {
-        const [libs, initialProjects, legacyFiles] = await Promise.all([
-          libraryStorage.getAllFiles(),
-          savedProjectsStorage.list(),
-          projectStorage.getAllFiles()
-        ]);
-        setInstalledLibraries(libs);
-
-        const savedCode =
-          localStorage.getItem('webscad_current_code') ||
-          localStorage.getItem('scadpocket_current_code');
-        const savedName =
-          localStorage.getItem('webscad_current_name') ||
-          localStorage.getItem('scadpocket_current_name');
-        const savedPresetsRaw = localStorage.getItem('webscad_current_presets');
-        const savedProfile = localStorage.getItem('webscad_current_profile');
-        const savedFilePath = localStorage.getItem('webscad_current_filepath');
-        const savedActiveProjectId = localStorage.getItem('webscad_active_project_id') || '';
-        const savedParamValuesRaw = localStorage.getItem('webscad_current_param_values');
-        const savedSplitOrientation = localStorage.getItem('webscad_split_orientation');
-
-        if (savedSplitOrientation === 'stacked' || savedSplitOrientation === 'side-by-side') {
-          setSplitOrientation(savedSplitOrientation);
-        }
-
-        let savedParamValues: Record<string, string> | null = null;
-        if (savedParamValuesRaw) {
-          try {
-            const parsed = JSON.parse(savedParamValuesRaw);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              savedParamValues = parsed;
-            }
-          } catch {}
-        }
-
-        let projectsList = initialProjects;
-        let resolvedProjectId = savedActiveProjectId;
-
-        // One-time v2 -> v3 migration from flat project_files store
-        if (projectsList.length === 0 && legacyFiles && Object.keys(legacyFiles).length > 0) {
-          const legacyKeys = Object.keys(legacyFiles);
-          const legacyPath =
-            savedFilePath && legacyFiles[savedFilePath] !== undefined
-              ? savedFilePath
-              : pickDefaultScadPath(legacyFiles);
-          const migratedName =
-            legacyKeys.length > 1
-              ? savedName || 'Gespeicherter Ordner'
-              : legacyPath.split('/').pop()?.replace(/\.scad$/i, '') ||
-                savedName ||
-                'Gespeichertes Projekt';
-          const migratedKind: SavedProjectKind = legacyKeys.length > 1 ? 'folder' : 'file';
-          const migratedMeta: SavedProjectMeta = {
-            id: makeProjectId(migratedName),
-            name: migratedName,
-            kind: migratedKind,
-            fileCount: legacyKeys.length,
-            scadCount: countScadFiles(legacyFiles),
-            activeFilePath: legacyPath,
-            updatedAt: Date.now()
-          };
-          await savedProjectsStorage.saveProject(migratedMeta, legacyFiles);
-          await projectStorage.clearAll();
-          projectsList = [migratedMeta];
-          resolvedProjectId = migratedMeta.id;
-        }
-
-        setSavedProjects(projectsList);
-
-        const targetMeta = resolvedProjectId
-          ? projectsList.find((p) => p.id === resolvedProjectId)
-          : undefined;
-        const loadedProject = targetMeta
-          ? await savedProjectsStorage.getProject(targetMeta.id)
-          : null;
-
-        if (loadedProject && Object.keys(loadedProject.files).length > 0) {
-          const files = loadedProject.files;
-          setActiveProjectId(loadedProject.meta.id);
-          setProjectFiles(files);
-
-          let resolvedPath = '';
-          if (savedFilePath && files[savedFilePath] !== undefined) {
-            resolvedPath = savedFilePath;
-          } else if (
-            loadedProject.meta.activeFilePath &&
-            files[loadedProject.meta.activeFilePath] !== undefined
-          ) {
-            resolvedPath = loadedProject.meta.activeFilePath;
-          } else {
-            resolvedPath = pickDefaultScadPath(files);
-          }
-
-          if (resolvedPath && files[resolvedPath] !== undefined) {
-            const resolvedCode = fileContentToString(files[resolvedPath]);
-            const isSameFile = savedFilePath === resolvedPath;
-            setActiveFilePath(resolvedPath);
-            setCode(resolvedCode);
-            setProjectName(
-              savedName || resolvedPath.split('/').pop()?.replace(/\.scad$/i, '') || 'Projekt'
-            );
-
-            const companion = findCompanionPresetJson(resolvedPath, files);
-            if (companion) {
-              setParameterSets(companion.parameterSets);
-              setCompanionJsonPath(companion.jsonPath);
-              if (
-                savedProfile &&
-                savedProfile !== DESIGN_DEFAULTS_ID &&
-                companion.parameterSets[savedProfile]
-              ) {
-                setActiveProfile(savedProfile);
-                setActiveParamValues(
-                  isSameFile && savedParamValues
-                    ? savedParamValues
-                    : { ...companion.parameterSets[savedProfile] }
-                );
-              } else {
-                setActiveProfile(DESIGN_DEFAULTS_ID);
-                setActiveParamValues(isSameFile && savedParamValues ? savedParamValues : {});
-              }
-            } else {
-              setCompanionJsonPath('');
-              setParameterSets({});
-              setActiveProfile(DESIGN_DEFAULTS_ID);
-              setActiveParamValues(isSameFile && savedParamValues ? savedParamValues : {});
-            }
-          }
-        } else {
-          // Standalone mode (no active multi-file project; savedProjects stay available)
-          setActiveProjectId('');
-          setProjectFiles({});
-          setActiveFilePath('');
-          if (savedCode) setCode(savedCode);
-          if (savedName) setProjectName(savedName);
-          if (savedPresetsRaw) {
-            try {
-              setParameterSets(JSON.parse(savedPresetsRaw));
-            } catch {}
-          }
-          if (savedProfile) setActiveProfile(savedProfile);
-          if (savedParamValues) setActiveParamValues(savedParamValues);
-        }
-      } catch (e) {
-        console.error('Failed to initialize storage from IndexedDB:', e);
-      } finally {
-        setIsStorageReady(true);
-      }
-    }
-    initStorage();
-  }, []);
-
-  // Save state to LocalStorage once initial restoration has completed
-  useEffect(() => {
-    if (!isStorageReady) return;
-    try {
-      localStorage.setItem('webscad_current_code', code);
-      localStorage.setItem('webscad_current_name', projectName);
-      localStorage.setItem('webscad_current_presets', JSON.stringify(parameterSets));
-      localStorage.setItem('webscad_current_profile', activeProfile);
-      localStorage.setItem('webscad_current_param_values', JSON.stringify(activeParamValues));
-      localStorage.setItem('webscad_split_orientation', splitOrientation);
-      if (activeFilePath) {
-        localStorage.setItem('webscad_current_filepath', activeFilePath);
+      if (e instanceof DriveAuthError) {
+        setDriveAuth(googleDriveClient.getAuthState());
+        setDriveAuthExpiredNotice(true);
       } else {
-        localStorage.removeItem('webscad_current_filepath');
+        console.error('Failed to list projects:', e);
       }
-      if (activeProjectId) {
-        localStorage.setItem('webscad_active_project_id', activeProjectId);
-      } else {
-        localStorage.removeItem('webscad_active_project_id');
-      }
-    } catch {}
-  }, [
-    isStorageReady,
-    code,
-    projectName,
-    parameterSets,
-    activeProfile,
-    activeParamValues,
-    activeFilePath,
-    activeProjectId,
-    splitOrientation
-  ]);
-
-  // WASM ready listener
-  useEffect(() => {
-    const unsub = openscadService.onReady((ready) => {
-      setIsWasmReady(ready);
-    });
-    return unsub;
+      return await projectRepository.listAllProjects({ discoverDrive: false });
+    } finally {
+      if (discoverDrive) setIsDiscoveringDrive(false);
+    }
   }, []);
 
-  // Helper to extract missing include from stderr
-  const checkMissingInclude = (log: string) => {
-    const match = log.match(/Can't find include file '([^']+)'/i);
-    if (match && match[1]) {
-      setMissingInclude(match[1]);
-    } else {
-      setMissingInclude(null);
-    }
-  };
+  // Helper to extract missing include/use libraries from stderr
+  const checkMissingInclude = useCallback((log: string) => {
+    setMissingIncludes(extractMissingIncludesFromLog(log));
+  }, []);
 
   // Native AST Parameter Schema extraction via OpenSCAD `-o .param`
   const extractParamsForFile = useCallback(
@@ -355,24 +228,32 @@ export function App() {
       const seq = ++paramSeqRef.current;
       setIsLoadingParams(true);
       try {
-        const params = await openscadService.extractParams(
+        const res = await openscadService.extractParamsWithLog(
           codeStr,
           Object.keys(filesMap).length > 0 ? filesMap : undefined,
           Object.keys(libsMap).length > 0 ? libsMap : undefined,
           mainPath || undefined
         );
         if (seq === paramSeqRef.current) {
-          setParamDefs(params);
+          setParamDefs(res.parameters);
+          checkMissingInclude(res.stderr);
         }
-      } catch (err) {
+      } catch (err: unknown) {
         console.warn('Parameter extraction skipped/failed:', err);
+        const errStderr =
+          err && typeof err === 'object' && 'stderr' in err && typeof err.stderr === 'string'
+            ? err.stderr
+            : '';
+        if (seq === paramSeqRef.current && errStderr) {
+          checkMissingInclude(errStderr);
+        }
       } finally {
         if (seq === paramSeqRef.current) {
           setIsLoadingParams(false);
         }
       }
     },
-    [code, projectFiles, installedLibraries, activeFilePath]
+    [code, projectFiles, installedLibraries, activeFilePath, checkMissingInclude]
   );
 
   // Main Render Routine with queue so rapid profile/file switches are never dropped
@@ -410,19 +291,24 @@ export function App() {
           Object.keys(paramValuesToPass).length > 0 ? paramValuesToPass : undefined
         );
         setStlBuffer(result.buffer);
+        setStlModelKey(`${activeProjectIdRef.current}:${mainPath}`);
         setStdout(result.stdout);
         setStderr(result.stderr);
         setDurationMs(result.durationMs);
-
-        // Check if there was any missing include warning
         checkMissingInclude(result.stderr);
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error('Render error:', err);
-        const errMsg = err.message || String(err);
-        setStderr(errMsg);
-        if (err.stdout) setStdout(err.stdout);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const errStderr =
+          err && typeof err === 'object' && 'stderr' in err && typeof err.stderr === 'string'
+            ? err.stderr
+            : '';
+        setStderr(errStderr || errMsg);
+        if (err && typeof err === 'object' && 'stdout' in err && typeof err.stdout === 'string') {
+          setStdout(err.stdout);
+        }
         setIsConsoleOpen(true);
-        checkMissingInclude(errMsg);
+        checkMissingInclude([errStderr, errMsg].filter(Boolean).join('\n'));
       } finally {
         isRenderingRef.current = false;
         setIsRendering(false);
@@ -437,24 +323,434 @@ export function App() {
     [code, projectFiles, installedLibraries, activeFilePath, activeParamValues]
   );
 
-  // Flush any debounced code edit to IndexedDB before switching files or projects
+  // Activate a loaded ProjectMeta + files cleanly in workspace state & trigger render
+  const applyActivatedProject = useCallback(
+    (
+      meta: ProjectMeta,
+      filesMap: Record<string, ProjectFileContent>,
+      preferredFilePath?: string,
+      preferredProfile?: string,
+      preferredParamValues?: Record<string, string> | null
+    ) => {
+      const targetPath =
+        preferredFilePath && filesMap[preferredFilePath] !== undefined
+          ? preferredFilePath
+          : meta.activeFilePath && filesMap[meta.activeFilePath] !== undefined
+          ? meta.activeFilePath
+          : pickDefaultScadPath(filesMap);
+
+      const mainContent = targetPath && filesMap[targetPath] !== undefined
+        ? fileContentToString(filesMap[targetPath])
+        : DEFAULT_BLANK_SCAD;
+
+      const companion = targetPath ? findCompanionPresetJson(targetPath, filesMap) : null;
+
+      let nextProfile = DESIGN_DEFAULTS_ID;
+      let nextParamValues: Record<string, string> = {};
+
+      if (companion) {
+        if (
+          preferredProfile &&
+          preferredProfile !== DESIGN_DEFAULTS_ID &&
+          companion.parameterSets[preferredProfile]
+        ) {
+          nextProfile = preferredProfile;
+          nextParamValues = preferredParamValues
+            ? { ...preferredParamValues }
+            : { ...companion.parameterSets[preferredProfile] };
+        } else if (preferredParamValues) {
+          nextParamValues = { ...preferredParamValues };
+        }
+      } else if (preferredParamValues) {
+        nextParamValues = { ...preferredParamValues };
+      }
+
+      setParamDefs([]);
+      setActiveProjectId(meta.id);
+      setActiveProjectMeta(meta);
+      setProjectFiles(filesMap);
+      setActiveFilePath(targetPath);
+      setCode(mainContent);
+      setParameterSets(companion ? companion.parameterSets : {});
+      setCompanionJsonPath(companion ? companion.jsonPath : '');
+      setActiveProfile(nextProfile);
+      setActiveParamValues(nextParamValues);
+
+      return {
+        targetPath,
+        mainContent,
+        companionCount: companion ? Object.keys(companion.parameterSets).length : 0,
+        nextParamValues
+      };
+    },
+    []
+  );
+
+  // Flush any debounced code edit to IndexedDB before switching files, syncing, or moving
   const flushPendingFileSave = useCallback(async () => {
     if (fileSaveDebounceRef.current !== null) {
       window.clearTimeout(fileSaveDebounceRef.current);
       fileSaveDebounceRef.current = null;
       if (activeProjectId && activeFilePath) {
-        await savedProjectsStorage.saveFile(activeProjectId, activeFilePath, code);
+        const updated = await projectRepository.saveFile(activeProjectId, activeFilePath, code);
+        if (updated) {
+          setActiveProjectMeta(updated);
+          setProjectsList((prev) =>
+            prev.map((p) => (p.id === updated.id ? { ...updated, isRemoteOnly: false } : p))
+          );
+        }
       }
     }
   }, [activeProjectId, activeFilePath, code]);
 
-  // Update code from CodeEditor, keep active project file in sync, and debounce schema re-extraction
+  // Execute Google Drive 2-way sync or fast pushOnly sync
+  const handleSyncProject = useCallback(
+    async (
+      targetId: string = activeProjectIdRef.current,
+      options?: { pushOnly?: boolean; silent?: boolean }
+    ) => {
+      if (!targetId) return;
+      const meta = activeProjectMetaRef.current;
+      if (meta && meta.id === targetId && meta.storageType !== 'gdrive') return;
+
+      if (autoSyncDebounceRef.current !== null) {
+        window.clearTimeout(autoSyncDebounceRef.current);
+        autoSyncDebounceRef.current = null;
+      }
+
+      if (targetId === activeProjectIdRef.current) {
+        await flushPendingFileSave();
+      }
+
+      setIsSyncing(true);
+      try {
+        const res = await projectRepository.syncDriveProject(targetId, {
+          pushOnly: options?.pushOnly
+        });
+
+        setDriveAuthExpiredNotice(false);
+        if (targetId === activeProjectIdRef.current) {
+          setActiveProjectMeta(res.meta);
+          if (res.pulledCount > 0 || res.deletedLocalCount > 0) {
+            setProjectFiles(res.files);
+            const targetPath =
+              res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
+            if (targetPath && res.files[targetPath] !== undefined) {
+              const updatedCode = fileContentToString(res.files[targetPath]);
+              setActiveFilePath(targetPath);
+              setCode(updatedCode);
+              handleRender(
+                updatedCode,
+                res.files,
+                installedLibraries,
+                targetPath,
+                activeParamValues
+              );
+              extractParamsForFile(updatedCode, res.files, installedLibraries, targetPath);
+            }
+          }
+        }
+
+        await refreshProjectsList(false);
+
+        if (res.conflicts.length > 0) {
+          setSyncConflicts({
+            projectId: res.meta.id,
+            projectName: res.meta.name,
+            items: res.conflicts
+          });
+          showToast(
+            `Sync-Konflikt in ${res.conflicts.length} ${
+              res.conflicts.length === 1 ? 'Datei' : 'Dateien'
+            } erkannt`
+          );
+        } else if (!options?.silent) {
+          if (res.pulledCount > 0 || res.pushedCount > 0 || res.deletedRemoteCount > 0 || res.deletedLocalCount > 0) {
+            showToast(
+              `Drive synchronisiert (↓${res.pulledCount} / ↑${res.pushedCount})`
+            );
+          } else {
+            showToast('Google Drive ist auf dem neuesten Stand');
+          }
+        }
+      } catch (err: unknown) {
+        if (err instanceof DriveAuthError) {
+          setDriveAuth(googleDriveClient.getAuthState());
+          setDriveAuthExpiredNotice(true);
+          if (!options?.silent) {
+            showToast('Google-Drive-Sitzung abgelaufen — lokale Änderungen sind sicher.');
+          }
+        } else if (!options?.silent) {
+          showToast(
+            `Sync-Fehler: ${err instanceof Error ? err.message : 'Unbekannter Fehler'}`
+          );
+        }
+        await refreshProjectsList(false);
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [
+      flushPendingFileSave,
+      activeFilePath,
+      installedLibraries,
+      activeParamValues,
+      handleRender,
+      extractParamsForFile,
+      refreshProjectsList,
+      showToast
+    ]
+  );
+
+  // Schedule debounced auto-sync for Google Drive projects
+  const scheduleAutoSync = useCallback(
+    (projectId: string) => {
+      if (!projectId) return;
+      const cfg = googleDriveClient.getConfig();
+      if (!cfg.autoSync || !googleDriveClient.isSignedIn()) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      if (autoSyncDebounceRef.current !== null) {
+        window.clearTimeout(autoSyncDebounceRef.current);
+      }
+      autoSyncDebounceRef.current = window.setTimeout(() => {
+        autoSyncDebounceRef.current = null;
+        handleSyncProject(projectId, { pushOnly: true, silent: true }).catch(() => {});
+      }, 1500);
+    },
+    [handleSyncProject]
+  );
+
+  // Coordinated initialization from IndexedDB + LocalStorage
+  useEffect(() => {
+    async function initStorage() {
+      try {
+        const [libs, initialProjects, legacyFiles] = await Promise.all([
+          libraryStorage.getAllFiles(),
+          projectRepository.listAllProjects({ discoverDrive: false }),
+          projectStorage.getAllFiles()
+        ]);
+        setInstalledLibraries(libs);
+
+        const savedCode =
+          localStorage.getItem('webscad_current_code') ||
+          localStorage.getItem('scadpocket_current_code');
+        const savedName =
+          localStorage.getItem('webscad_current_name') ||
+          localStorage.getItem('scadpocket_current_name');
+        const savedProfile = localStorage.getItem('webscad_current_profile');
+        const savedFilePath = localStorage.getItem('webscad_current_filepath');
+        const savedActiveProjectId = localStorage.getItem('webscad_active_project_id') || '';
+        const savedParamValuesRaw = localStorage.getItem('webscad_current_param_values');
+        const savedSplitOrientation = localStorage.getItem('webscad_split_orientation');
+        const savedSidebarOpen = localStorage.getItem('webscad_sidebar_open');
+
+        if (savedSplitOrientation === 'stacked' || savedSplitOrientation === 'side-by-side') {
+          setSplitOrientation(savedSplitOrientation);
+        }
+
+        if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+          setIsSidebarOpen(savedSidebarOpen !== 'false');
+        } else {
+          setIsSidebarOpen(false);
+        }
+
+        let savedParamValues: Record<string, string> | null = null;
+        if (savedParamValuesRaw) {
+          try {
+            const parsed = JSON.parse(savedParamValuesRaw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              savedParamValues = parsed;
+            }
+          } catch {
+            // Ignore malformed saved params
+          }
+        }
+
+        let list = initialProjects;
+        let resolvedProjectId = savedActiveProjectId;
+
+        // Legacy v2 -> v4 migration
+        if (list.length === 0 && legacyFiles && Object.keys(legacyFiles).length > 0) {
+          const legacyKeys = Object.keys(legacyFiles);
+          const legacyPath =
+            savedFilePath && legacyFiles[savedFilePath] !== undefined
+              ? savedFilePath
+              : pickDefaultScadPath(legacyFiles);
+          const migratedName =
+            legacyKeys.length > 1
+              ? savedName || 'Gespeicherter Ordner'
+              : legacyPath.split('/').pop()?.replace(/\.scad$/i, '') ||
+                savedName ||
+                'Gespeichertes Projekt';
+          const migratedKind: SavedProjectKind = legacyKeys.length > 1 ? 'folder' : 'file';
+          const now = Date.now();
+          const migratedMeta: ProjectMeta = {
+            id: makeProjectId(migratedName),
+            name: migratedName,
+            kind: migratedKind,
+            storageType: 'browser',
+            fileCount: legacyKeys.length,
+            scadCount: countScadFiles(legacyFiles),
+            activeFilePath: legacyPath,
+            createdAt: now,
+            updatedAt: now,
+            syncStatus: 'local'
+          };
+          await savedProjectsStorage.saveProject(migratedMeta, legacyFiles);
+          await projectStorage.clearAll();
+          list = [{ ...migratedMeta, isRemoteOnly: false }];
+          resolvedProjectId = migratedMeta.id;
+        }
+
+        // Always-project boot: convert standalone code/template into a real Browser project
+        if (list.length === 0) {
+          const bootName = savedName || 'MeineBox';
+          const bootCode = savedCode || TEMPLATES[0].code;
+          const bootPath = savedFilePath || 'main.scad';
+          const created = await projectRepository.createProject({
+            name: bootName,
+            storageType: 'browser',
+            kind: savedCode ? 'blank' : 'template',
+            files: { [bootPath]: bootCode },
+            activeFilePath: bootPath
+          });
+          list = [{ ...created.meta, isRemoteOnly: false }];
+          resolvedProjectId = created.meta.id;
+        }
+
+        setProjectsList(list);
+
+        const targetMeta =
+          (resolvedProjectId ? list.find((p) => p.id === resolvedProjectId) : undefined) || list[0];
+
+        const loaded = await projectRepository.openProject(targetMeta);
+        if (loaded) {
+          const isSameProject = savedActiveProjectId === loaded.meta.id;
+          applyActivatedProject(
+            loaded.meta,
+            loaded.files,
+            isSameProject ? savedFilePath || undefined : undefined,
+            isSameProject ? savedProfile || undefined : undefined,
+            isSameProject ? savedParamValues : null
+          );
+
+          // Non-blocking background Drive discovery & sync if signed in
+          const cfg = googleDriveClient.getConfig();
+          if (googleDriveClient.isSignedIn() && cfg.rootFolderId && navigator.onLine) {
+            projectRepository
+              .listAllProjects({ discoverDrive: true })
+              .then((discovered) => setProjectsList(discovered))
+              .catch(() => {});
+            if (loaded.meta.storageType === 'gdrive') {
+              projectRepository
+                .syncDriveProject(loaded.meta.id)
+                .then((res) => {
+                  if (res.meta.id === activeProjectIdRef.current) {
+                    setActiveProjectMeta(res.meta);
+                    if (res.conflicts.length > 0) {
+                      setSyncConflicts({
+                        projectId: res.meta.id,
+                        projectName: res.meta.name,
+                        items: res.conflicts
+                      });
+                    } else if (res.pulledCount > 0 || res.deletedLocalCount > 0) {
+                      setProjectFiles(res.files);
+                      const nextPath =
+                        res.files[res.meta.activeFilePath] !== undefined
+                          ? res.meta.activeFilePath
+                          : pickDefaultScadPath(res.files);
+                      if (nextPath && res.files[nextPath] !== undefined) {
+                        setActiveFilePath(nextPath);
+                        setCode(fileContentToString(res.files[nextPath]));
+                      }
+                    }
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      } catch (e) {
+        console.error('Failed to initialize storage from IndexedDB:', e);
+      } finally {
+        setIsStorageReady(true);
+      }
+    }
+    initStorage();
+  }, [applyActivatedProject]);
+
+  // Persist workspace metadata to LocalStorage once initialization completed
+  useEffect(() => {
+    if (!isStorageReady) return;
+    try {
+      localStorage.setItem('webscad_current_code', code);
+      localStorage.setItem('webscad_current_name', projectDisplayName);
+      localStorage.setItem('webscad_current_presets', JSON.stringify(parameterSets));
+      localStorage.setItem('webscad_current_profile', activeProfile);
+      localStorage.setItem('webscad_current_param_values', JSON.stringify(activeParamValues));
+      localStorage.setItem('webscad_split_orientation', splitOrientation);
+      if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        localStorage.setItem('webscad_sidebar_open', String(isSidebarOpen));
+      }
+      if (activeFilePath) {
+        localStorage.setItem('webscad_current_filepath', activeFilePath);
+      } else {
+        localStorage.removeItem('webscad_current_filepath');
+      }
+      if (activeProjectId) {
+        localStorage.setItem('webscad_active_project_id', activeProjectId);
+      } else {
+        localStorage.removeItem('webscad_active_project_id');
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    isStorageReady,
+    code,
+    projectDisplayName,
+    parameterSets,
+    activeProfile,
+    activeParamValues,
+    activeFilePath,
+    activeProjectId,
+    splitOrientation,
+    isSidebarOpen
+  ]);
+
+  // WASM ready listener
+  useEffect(() => {
+    const unsub = openscadService.onReady((ready) => {
+      setIsWasmReady(ready);
+    });
+    return unsub;
+  }, []);
+
+  // Reconnect auto-sync listener
+  useEffect(() => {
+    const handleOnline = () => {
+      const meta = activeProjectMetaRef.current;
+      if (
+        meta &&
+        meta.storageType === 'gdrive' &&
+        (meta.syncStatus === 'dirty' || meta.syncStatus === 'error') &&
+        googleDriveClient.isSignedIn()
+      ) {
+        handleSyncProject(meta.id, { silent: true }).catch(() => {});
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [handleSyncProject]);
+
+  // Update code from CodeEditor, persist to project store, re-extract parameters & schedule Drive sync
   const handleCodeChange = useCallback(
     (newCode: string) => {
       setCode(newCode);
 
       let nextFiles = projectFiles;
-      if (activeFilePath) {
+      if (activeProjectId && activeFilePath) {
         nextFiles = { ...projectFiles, [activeFilePath]: newCode };
         setProjectFiles(nextFiles);
 
@@ -463,12 +759,31 @@ export function App() {
         }
         const targetProjectId = activeProjectId;
         const targetPath = activeFilePath;
-        fileSaveDebounceRef.current = window.setTimeout(() => {
+        const isDriveProject = activeProjectMetaRef.current?.storageType === 'gdrive';
+
+        fileSaveDebounceRef.current = window.setTimeout(async () => {
           fileSaveDebounceRef.current = null;
-          if (targetProjectId) {
-            savedProjectsStorage.saveFile(targetProjectId, targetPath, newCode).catch(console.error);
-          } else {
-            projectStorage.saveFile(targetPath, newCode).catch(console.error);
+          try {
+            const updatedMeta = await projectRepository.saveFile(
+              targetProjectId,
+              targetPath,
+              newCode
+            );
+            if (updatedMeta) {
+              if (targetProjectId === activeProjectIdRef.current) {
+                setActiveProjectMeta(updatedMeta);
+              }
+              setProjectsList((prev) =>
+                prev.map((p) =>
+                  p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p
+                )
+              );
+            }
+            if (isDriveProject) {
+              scheduleAutoSync(targetProjectId);
+            }
+          } catch (e) {
+            console.error('Failed to save file:', e);
           }
         }, 450);
       }
@@ -480,15 +795,22 @@ export function App() {
         extractParamsForFile(newCode, nextFiles, installedLibraries, activeFilePath);
       }, 600);
     },
-    [activeFilePath, activeProjectId, projectFiles, installedLibraries, extractParamsForFile]
+    [
+      activeProjectId,
+      activeFilePath,
+      projectFiles,
+      installedLibraries,
+      extractParamsForFile,
+      scheduleAutoSync
+    ]
   );
 
-  // Persist parameterSets into companion JSON file inside active project in IndexedDB
+  // Persist parameterSets into companion JSON file inside active project & trigger sync if Drive
   const handleParameterSetsChange = useCallback(
     (newSets: Record<string, Record<string, string>>) => {
       setParameterSets(newSets);
 
-      if (activeFilePath && Object.keys(projectFiles).length > 0) {
+      if (activeProjectId && activeFilePath) {
         const targetJsonPath = companionJsonPath || activeFilePath.replace(/\.scad$/i, '.json');
         const jsonStr = JSON.stringify(
           {
@@ -500,17 +822,30 @@ export function App() {
         );
         setCompanionJsonPath(targetJsonPath);
         setProjectFiles((prev) => ({ ...prev, [targetJsonPath]: jsonStr }));
-        if (activeProjectId) {
-          savedProjectsStorage.saveFile(activeProjectId, targetJsonPath, jsonStr).catch(console.error);
-        } else {
-          projectStorage.saveFile(targetJsonPath, jsonStr).catch(console.error);
-        }
+        projectRepository
+          .saveFile(activeProjectId, targetJsonPath, jsonStr)
+          .then((updatedMeta) => {
+            if (updatedMeta) {
+              if (updatedMeta.id === activeProjectIdRef.current) {
+                setActiveProjectMeta(updatedMeta);
+              }
+              setProjectsList((prev) =>
+                prev.map((p) =>
+                  p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p
+                )
+              );
+              if (updatedMeta.storageType === 'gdrive') {
+                scheduleAutoSync(updatedMeta.id);
+              }
+            }
+          })
+          .catch(console.error);
       }
     },
-    [activeFilePath, activeProjectId, projectFiles, companionJsonPath]
+    [activeProjectId, activeFilePath, companionJsonPath, scheduleAutoSync]
   );
 
-  // Update active Customizer parameter overrides (and optionally render immediately)
+  // Update active Customizer parameter overrides
   const handleActiveParamValuesChange = useCallback(
     (values: Record<string, string>, triggerRender = false) => {
       setActiveParamValues(values);
@@ -527,7 +862,7 @@ export function App() {
   );
   const hasWarnings = Boolean(stderr && /^WARNING:/im.test(stderr));
 
-  // Auto-render & extract Customizer parameters once WASM and persistent storage are ready
+  // Auto-render & extract Customizer parameters once WASM and storage are ready
   const initialRenderDone = useRef(false);
   useEffect(() => {
     if (isWasmReady && isStorageReady && !initialRenderDone.current) {
@@ -547,129 +882,336 @@ export function App() {
     activeParamValues
   ]);
 
-  // Handle Missing Include Dynamic Download
+  // Handle Missing Include / Library Dynamic Download (including transitive dependencies)
   const handleDownloadMissingInclude = async () => {
-    if (!missingInclude) return;
+    const resolvable = missingIncludes.filter((p) => libraryResolver.getDownloadUrl(p) !== null);
+    if (resolvable.length === 0) return;
+
     setIsResolvingInclude(true);
+    setResolveProgressText('Lade...');
     try {
-      const res = await libraryResolver.fetchInclude(missingInclude);
-      if (!res) {
+      const existingPaths = new Set(Object.keys(installedLibraries));
+      const allFetchedBySource = new Map<string, Record<string, string>>();
+      let totalDownloaded = 0;
+
+      for (const libPath of resolvable) {
+        if (existingPaths.has(libPath)) continue;
+        const files = await libraryResolver.fetchIncludeTree(libPath, {
+          existingPaths,
+          onProgress: (_done, currentPath) => {
+            setResolveProgressText(
+              `Lade (${totalDownloaded + _done}): ${currentPath.split('/').pop() || currentPath}`
+            );
+          }
+        });
+
+        for (const f of files) {
+          existingPaths.add(f.localPath);
+          totalDownloaded++;
+          let bucket = allFetchedBySource.get(f.source);
+          if (!bucket) {
+            bucket = {};
+            allFetchedBySource.set(f.source, bucket);
+          }
+          bucket[f.localPath] = f.content;
+        }
+      }
+
+      if (totalDownloaded === 0) {
         throw new Error(
-          `Kein automatischer Download-Pfad für "${missingInclude}" gefunden. Bitte manuell im Bibliotheks-Manager hinzufügen.`
+          `Kein automatischer Download-Pfad für "${missingIncludes[0]}" gefunden. Bitte manuell im Bibliotheks-Manager hinzufügen.`
         );
       }
 
-      await libraryStorage.saveFile(res.localPath, res.content, res.source);
-      const updatedLibs = await refreshLibraries();
-      setMissingInclude(null);
+      for (const [source, filesMap] of allFetchedBySource.entries()) {
+        await libraryStorage.saveFiles(filesMap, source);
+      }
 
-      // Re-render and re-extract parameters with newly acquired library
+      const updatedLibs = await refreshLibraries();
+      setMissingIncludes([]);
+      showToast(
+        totalDownloaded === 1
+          ? `Bibliothek "${resolvable[0]}" geladen`
+          : `${totalDownloaded} Bibliotheksdateien geladen`
+      );
+
       handleRender(code, projectFiles, updatedLibs, activeFilePath, activeParamValues);
       extractParamsForFile(code, projectFiles, updatedLibs, activeFilePath);
-    } catch (err: any) {
-      alert(`Fehler beim Laden der Bibliothek: ${err.message}`);
+    } catch (err: unknown) {
+      alert(
+        `Fehler beim Laden der Bibliothek: ${err instanceof Error ? err.message : String(err)}`
+      );
     } finally {
       setIsResolvingInclude(false);
+      setResolveProgressText(null);
     }
   };
 
-  // Save a newly uploaded project/ZIP/file in IndexedDB and activate it in the workspace
-  const persistAndActivateProject = async (
-    savedName: string,
-    kind: SavedProjectKind,
-    filesMap: Record<string, ProjectFileContent>,
-    mainPath: string
-  ) => {
+  // Switch active file within the current project
+  const handleSelectProjectFile = async (selectedPath: string) => {
     await flushPendingFileSave();
 
-    const existingList = await savedProjectsStorage.list();
-    const existingId = findExistingProjectId(existingList, savedName, kind);
-    const id = existingId || makeProjectId(savedName);
+    const updatedFiles =
+      activeFilePath && projectFiles[activeFilePath] !== undefined
+        ? { ...projectFiles, [activeFilePath]: code }
+        : projectFiles;
 
-    const scadCount = countScadFiles(filesMap);
-    const meta: SavedProjectMeta = {
-      id,
-      name: savedName,
-      kind,
-      fileCount: Object.keys(filesMap).length,
-      scadCount,
-      activeFilePath: mainPath,
-      updatedAt: Date.now()
-    };
+    const rawContent = updatedFiles[selectedPath];
+    if (rawContent === undefined) return;
+    const fileContent = fileContentToString(rawContent);
 
-    await savedProjectsStorage.saveProject(meta, filesMap);
-    await refreshSavedProjects();
-
-    const mainContent = fileContentToString(filesMap[mainPath]);
-    const baseName = mainPath.split('/').pop()?.replace(/\.scad$/i, '') || savedName;
-    const companion = findCompanionPresetJson(mainPath, filesMap);
-
-    setParamDefs([]);
-    setActiveProjectId(id);
-    setProjectFiles(filesMap);
-    setActiveFilePath(mainPath);
-    setCode(mainContent);
-    setProjectName(baseName);
-    setActiveProfile(DESIGN_DEFAULTS_ID);
-    setActiveParamValues({});
-
-    if (companion) {
-      setParameterSets(companion.parameterSets);
-      setCompanionJsonPath(companion.jsonPath);
-      const count = Object.keys(companion.parameterSets).length;
-      showToast(
-        `${kind === 'zip' ? 'ZIP' : savedName} gespeichert & geladen (${count} Profile)`
-      );
-    } else {
-      setParameterSets({});
-      setCompanionJsonPath('');
-      if (scadCount > 1) {
-        showToast(
-          `Projekt "${savedName}" gespeichert (${scadCount} Modelle). Über "Datei wechseln" jederzeit abrufbar!`
-        );
-      } else {
-        showToast(`"${mainPath}" gespeichert & geladen`);
+    if (activeProjectId) {
+      const updatedMeta = await projectRepository.updateMeta(activeProjectId, {
+        activeFilePath: selectedPath,
+        updatedAt: Date.now()
+      });
+      if (updatedMeta) {
+        setActiveProjectMeta(updatedMeta);
       }
     }
 
-    handleRender(mainContent, filesMap, installedLibraries, mainPath, {});
-    extractParamsForFile(mainContent, filesMap, installedLibraries, mainPath);
+    const companion = findCompanionPresetJson(selectedPath, updatedFiles);
+    setParamDefs([]);
+    setProjectFiles(updatedFiles);
+    setActiveFilePath(selectedPath);
+    setCode(fileContent);
+    setActiveProfile(DESIGN_DEFAULTS_ID);
+    setActiveParamValues({});
+    setParameterSets(companion ? companion.parameterSets : {});
+    setCompanionJsonPath(companion ? companion.jsonPath : '');
+
+    if (companion) {
+      showToast(
+        `Datei "${selectedPath}" geöffnet (${Object.keys(companion.parameterSets).length} Profile)`
+      );
+    } else {
+      showToast(`Datei "${selectedPath}" geöffnet`);
+    }
+
+    handleRender(fileContent, updatedFiles, installedLibraries, selectedPath, {});
+    extractParamsForFile(fileContent, updatedFiles, installedLibraries, selectedPath);
   };
 
-  // Process selected or dropped files (supports .scad, .zip, .json, and folders)
-  const processFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
+  // Create a new file inside the active project (from Sidebar)
+  const handleCreateFileInProject = async (relPath: string) => {
+    const check = validateRelativePath(relPath);
+    if (!check.valid) throw new Error(check.error || 'Ungültiger Pfad.');
+    const targetPath = check.normalized;
 
-    // 0. Single JSON profile file uploaded / dropped
-    if (files.length === 1 && files[0].name.endsWith('.json')) {
-      try {
-        const text = await files[0].text();
-        const loaded = tryParsePresetJson(text);
-        if (loaded) {
-          const mergedSets = { ...parameterSets, ...loaded };
-          handleParameterSetsChange(mergedSets);
-          const firstKey = Object.keys(loaded)[0];
-          if (firstKey) {
-            const firstVals = { ...loaded[firstKey] };
-            setActiveProfile(firstKey);
-            setActiveParamValues(firstVals);
-            handleRender(code, projectFiles, installedLibraries, activeFilePath, firstVals);
-          }
-          showToast(
-            `Profile aus ${files[0].name} geladen (${Object.keys(loaded).length} Profile)`
-          );
-          return;
+    await flushPendingFileSave();
+    const isJson = /\.json$/i.test(targetPath);
+    const defaultContent = isJson
+      ? JSON.stringify({ fileFormatVersion: '1', parameterSets: {} }, null, 2)
+      : `// ${targetPath}\n\n`;
+
+    const nextFiles: Record<string, ProjectFileContent> = {
+      ...projectFiles,
+      [targetPath]: defaultContent
+    };
+    setProjectFiles(nextFiles);
+
+    if (activeProjectId) {
+      const updatedMeta = await projectRepository.saveFile(activeProjectId, targetPath, defaultContent);
+      if (updatedMeta) {
+        setActiveProjectMeta(updatedMeta);
+        setProjectsList((prev) =>
+          prev.map((p) => (p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p))
+        );
+        if (updatedMeta.storageType === 'gdrive') {
+          scheduleAutoSync(updatedMeta.id);
         }
-      } catch (err: any) {
-        alert('Fehler beim Lesen der JSON-Datei: ' + err.message);
+      }
+    }
+
+    if (/\.scad$/i.test(targetPath)) {
+      if (activeProjectId) {
+        await projectRepository.updateMeta(activeProjectId, { activeFilePath: targetPath });
+      }
+      setParamDefs([]);
+      setActiveFilePath(targetPath);
+      setCode(defaultContent);
+      setParameterSets({});
+      setCompanionJsonPath('');
+      setActiveProfile(DESIGN_DEFAULTS_ID);
+      setActiveParamValues({});
+      handleRender(defaultContent, nextFiles, installedLibraries, targetPath, {});
+      extractParamsForFile(defaultContent, nextFiles, installedLibraries, targetPath);
+    }
+    showToast(`Datei "${targetPath}" erstellt`);
+  };
+
+  // Rename a file inside the active project
+  const handleRenameFileInProject = async (oldPath: string, newPath: string) => {
+    await flushPendingFileSave();
+    if (!activeProjectId) return;
+
+    const res = await projectRepository.renameFile(activeProjectId, oldPath, newPath);
+    if (!res) return;
+
+    setProjectFiles(res.files);
+    setActiveProjectMeta(res.meta);
+    await refreshProjectsList(false);
+
+    if (activeFilePath === oldPath && res.files[newPath] !== undefined) {
+      const updatedCode = fileContentToString(res.files[newPath]);
+      setActiveFilePath(newPath);
+      setCode(updatedCode);
+      const companion = findCompanionPresetJson(newPath, res.files);
+      setParameterSets(companion ? companion.parameterSets : {});
+      setCompanionJsonPath(companion ? companion.jsonPath : '');
+      handleRender(updatedCode, res.files, installedLibraries, newPath, activeParamValues);
+      extractParamsForFile(updatedCode, res.files, installedLibraries, newPath);
+    }
+
+    if (res.meta.storageType === 'gdrive') {
+      scheduleAutoSync(res.meta.id);
+    }
+    showToast(`Umbenannt zu "${newPath}"`);
+  };
+
+  // Delete a file inside the active project
+  const handleDeleteFileInProject = async (relPath: string) => {
+    if (Object.keys(projectFiles).length <= 1) {
+      showToast('Die letzte Datei im Projekt kann nicht gelöscht werden.');
+      return;
+    }
+    await flushPendingFileSave();
+    if (!activeProjectId) return;
+
+    const res = await projectRepository.deleteFile(activeProjectId, relPath);
+    if (!res) return;
+
+    setProjectFiles(res.files);
+    setActiveProjectMeta(res.meta);
+    await refreshProjectsList(false);
+
+    if (activeFilePath === relPath) {
+      const fallbackPath = res.meta.activeFilePath || pickDefaultScadPath(res.files);
+      if (fallbackPath && res.files[fallbackPath] !== undefined) {
+        const nextCode = fileContentToString(res.files[fallbackPath]);
+        setActiveFilePath(fallbackPath);
+        setCode(nextCode);
+        const companion = findCompanionPresetJson(fallbackPath, res.files);
+        setParameterSets(companion ? companion.parameterSets : {});
+        setCompanionJsonPath(companion ? companion.jsonPath : '');
+        setActiveProfile(DESIGN_DEFAULTS_ID);
+        setActiveParamValues({});
+        handleRender(nextCode, res.files, installedLibraries, fallbackPath, {});
+        extractParamsForFile(nextCode, res.files, installedLibraries, fallbackPath);
+      } else {
+        setActiveFilePath('');
+        setCode(DEFAULT_BLANK_SCAD);
+      }
+    }
+
+    if (res.meta.storageType === 'gdrive') {
+      scheduleAutoSync(res.meta.id);
+    }
+    showToast(`"${relPath}" gelöscht`);
+  };
+
+  // Insert import("relPath"); / include <relPath> into current OpenSCAD editor
+  const handleInsertImportSnippet = (relPath: string) => {
+    const snippet = buildOpenScadImportSnippet(relPath);
+    const prefix = code.endsWith('\n') || code.length === 0 ? '' : '\n';
+    const nextCode = `${code}${prefix}${snippet}\n`;
+    handleCodeChange(nextCode);
+    showToast(`${snippet} in Editor eingefügt`);
+  };
+
+  // Add selected local files (.scad, .stl, .json, assets) into the currently active project
+  const handleAddFilesToActiveProject = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0 || !activeProjectId) return;
+
+    await flushPendingFileSave();
+    const addedMap: Record<string, ProjectFileContent> = {};
+    let firstAddedScad = '';
+    let firstAddedJson = '';
+
+    for (const f of files) {
+      const relPath = (f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!relPath) continue;
+      if (isBinaryProjectFile(relPath)) {
+        addedMap[relPath] = new Uint8Array(await f.arrayBuffer());
+      } else {
+        addedMap[relPath] = await f.text();
+        if (!firstAddedScad && /\.scad$/i.test(relPath)) firstAddedScad = relPath;
+        if (!firstAddedJson && /\.json$/i.test(relPath)) firstAddedJson = relPath;
+      }
+    }
+
+    const addedKeys = Object.keys(addedMap);
+    if (addedKeys.length === 0) return;
+
+    const mergedFiles: Record<string, ProjectFileContent> = {
+      ...projectFiles,
+      ...addedMap
+    };
+    setProjectFiles(mergedFiles);
+
+    const updatedMeta = await projectRepository.saveFiles(activeProjectId, addedMap);
+    if (updatedMeta) {
+      setActiveProjectMeta(updatedMeta);
+      setProjectsList((prev) =>
+        prev.map((p) => (p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p))
+      );
+      if (updatedMeta.storageType === 'gdrive') {
+        scheduleAutoSync(updatedMeta.id);
+      }
+    }
+
+    if (addedKeys.length === 1 && firstAddedJson && typeof addedMap[firstAddedJson] === 'string') {
+      const loadedPresets = tryParsePresetJson(addedMap[firstAddedJson] as string);
+      if (loadedPresets) {
+        const mergedSets = { ...parameterSets, ...loadedPresets };
+        setParameterSets(mergedSets);
+        setCompanionJsonPath(firstAddedJson);
+        const firstKey = Object.keys(loadedPresets)[0];
+        if (firstKey) {
+          const vals = { ...loadedPresets[firstKey] };
+          setActiveProfile(firstKey);
+          setActiveParamValues(vals);
+          handleRender(code, mergedFiles, installedLibraries, activeFilePath, vals);
+        }
+        showToast(`Preset "${firstAddedJson}" geladen & gespeichert`);
         return;
       }
     }
 
-    // 1. Check for ZIP archive (e.g. from Google Drive or GitHub download)
+    if (firstAddedScad) {
+      const nextCode = fileContentToString(mergedFiles[firstAddedScad]);
+      await projectRepository.updateMeta(activeProjectId, { activeFilePath: firstAddedScad });
+      setActiveFilePath(firstAddedScad);
+      setCode(nextCode);
+      handleRender(nextCode, mergedFiles, installedLibraries, firstAddedScad, {});
+      extractParamsForFile(nextCode, mergedFiles, installedLibraries, firstAddedScad);
+      showToast(`"${firstAddedScad}" zum Projekt hinzugefügt`);
+      return;
+    }
+
+    showToast(
+      addedKeys.length === 1
+        ? `"${addedKeys[0]}" zum Projekt hinzugefügt`
+        : `${addedKeys.length} Dateien zum Projekt hinzugefügt`
+    );
+    handleRender(code, mergedFiles, installedLibraries, activeFilePath, activeParamValues);
+  };
+
+  // Import ZIP, folder, or standalone SCAD as a new project in the chosen storage backend
+  const importFilesAsNewProject = async (
+    fileList: FileList | File[],
+    targetStorage: ProjectStorageType = 'browser'
+  ) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    await flushPendingFileSave();
+
+    // Check for ZIP archive first
     const zipFile = files.find((f) => /\.zip$/i.test(f.name));
     if (zipFile) {
+      setHubTransferMessage(`Entpacke "${zipFile.name}"...`);
       try {
         const zip = await JSZip.loadAsync(zipFile);
         const rawFilesMap: Record<string, ProjectFileContent> = {};
@@ -685,7 +1227,6 @@ export function App() {
 
         const newFilesMap = stripCommonRootFolder(rawFilesMap);
         const mainChosenPath = pickDefaultScadPath(newFilesMap);
-
         if (!mainChosenPath) {
           alert('Keine .scad-Datei in diesem ZIP-Archiv gefunden.');
           return;
@@ -696,17 +1237,47 @@ export function App() {
           mainChosenPath.split('/').pop()?.replace(/\.scad$/i, '') ||
           'ZIP-Projekt';
 
-        await persistAndActivateProject(zipName, 'zip', newFilesMap, mainChosenPath);
+        const created = await projectRepository.createProject({
+          name: zipName,
+          storageType: targetStorage,
+          kind: 'zip',
+          files: newFilesMap,
+          activeFilePath: mainChosenPath,
+          onProgress: (done, total, cur) => {
+            if (targetStorage === 'gdrive') {
+              setHubTransferMessage(`Lade hoch (${done}/${total}): ${cur || ''}`);
+            }
+          }
+        });
+
+        await refreshProjectsList(false);
+        const applied = applyActivatedProject(created.meta, created.files);
+        showToast(
+          `Projekt "${created.meta.name}" in ${
+            targetStorage === 'gdrive' ? 'Google Drive' : 'Browser'
+          } erstellt (${Object.keys(created.files).length} Dateien)`
+        );
+        handleRender(
+          applied.mainContent,
+          created.files,
+          installedLibraries,
+          applied.targetPath,
+          applied.nextParamValues
+        );
+        extractParamsForFile(applied.mainContent, created.files, installedLibraries, applied.targetPath);
         return;
-      } catch (err: any) {
-        alert(`ZIP-Datei konnte nicht entpackt werden: ${err.message}`);
+      } catch (err: unknown) {
+        alert(
+          `ZIP-Import fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`
+        );
         return;
+      } finally {
+        setHubTransferMessage(null);
       }
     }
 
-    // 2. Multi-file, Folder, STL/Asset drop, or Single SCAD upload
+    // Read multi-file / folder selection
     const newFilesMap: Record<string, ProjectFileContent> = {};
-
     for (const f of files) {
       try {
         let relPath = f.webkitRelativePath || f.name;
@@ -714,7 +1285,6 @@ export function App() {
           relPath = f.webkitRelativePath.substring(f.webkitRelativePath.indexOf('/') + 1);
         }
         relPath = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-
         const shouldInclude =
           isSupportedProjectFile(relPath) ||
           (!f.webkitRelativePath && isBinaryProjectFile(relPath)) ||
@@ -726,36 +1296,31 @@ export function App() {
             : await f.text();
         }
       } catch (e) {
-        console.error('Error reading file:', f.name, e);
+        console.error('Error reading dropped/selected file:', f.name, e);
       }
     }
 
     const mainRelPath = pickDefaultScadPath(newFilesMap);
     if (!mainRelPath) {
-      const addedKeys = Object.keys(newFilesMap);
-      if (addedKeys.length > 0) {
-        // Asset file(s) such as .stl/.3mf/.svg dropped/selected onto active model
-        const mergedFiles: Record<string, ProjectFileContent> = {
-          ...projectFiles,
-          ...newFilesMap
-        };
+      // No .scad in drop: treat as asset / preset addition to active project
+      if (Object.keys(newFilesMap).length > 0 && activeProjectId) {
+        const mergedFiles = { ...projectFiles, ...newFilesMap };
         setProjectFiles(mergedFiles);
-
-        if (activeProjectId) {
-          await savedProjectsStorage.saveFiles(activeProjectId, newFilesMap);
-          await refreshSavedProjects();
+        const updated = await projectRepository.saveFiles(activeProjectId, newFilesMap);
+        if (updated) {
+          setActiveProjectMeta(updated);
+          if (updated.storageType === 'gdrive') scheduleAutoSync(updated.id);
         }
-
+        const addedCount = Object.keys(newFilesMap).length;
         showToast(
-          addedKeys.length === 1
-            ? `"${addedKeys[0]}" zum Projekt hinzugefügt`
-            : `${addedKeys.length} Dateien zum Projekt hinzugefügt`
+          addedCount === 1
+            ? `"${Object.keys(newFilesMap)[0]}" zum Projekt hinzugefügt`
+            : `${addedCount} Dateien zum Projekt hinzugefügt`
         );
         handleRender(code, mergedFiles, installedLibraries, activeFilePath, activeParamValues);
         return;
       }
-
-      alert('Keine .scad-Datei gefunden.');
+      alert('Keine gültige .scad-Datei gefunden.');
       return;
     }
 
@@ -766,185 +1331,331 @@ export function App() {
     const savedName = firstRel ? firstRel.split('/')[0] : baseName;
     const kind: SavedProjectKind = firstRel ? 'folder' : files.length > 1 ? 'folder' : 'file';
 
-    await persistAndActivateProject(savedName, kind, newFilesMap, mainRelPath);
-  };
+    try {
+      const created = await projectRepository.createProject({
+        name: savedName,
+        storageType: targetStorage,
+        kind,
+        files: newFilesMap,
+        activeFilePath: mainRelPath,
+        onProgress: (done, total, cur) => {
+          if (targetStorage === 'gdrive') {
+            setHubTransferMessage(`Lade hoch (${done}/${total}): ${cur || ''}`);
+          }
+        }
+      });
 
-  // Switch active project file within the currently open project
-  const handleSelectProjectFile = async (selectedPath: string) => {
-    await flushPendingFileSave();
-
-    const updatedFiles =
-      activeFilePath && projectFiles[activeFilePath] !== undefined
-        ? { ...projectFiles, [activeFilePath]: code }
-        : projectFiles;
-
-    const rawContent = updatedFiles[selectedPath];
-    if (rawContent === undefined) return;
-    const fileContent = fileContentToString(rawContent);
-
-    if (activeProjectId) {
-      savedProjectsStorage
-        .updateMeta(activeProjectId, { activeFilePath: selectedPath, updatedAt: Date.now() })
-        .then(() => refreshSavedProjects())
-        .catch(console.error);
-    }
-
-    const baseName = selectedPath.split('/').pop()?.replace(/\.scad$/i, '') || selectedPath;
-    const companion = findCompanionPresetJson(selectedPath, updatedFiles);
-
-    setParamDefs([]);
-    setActiveFilePath(selectedPath);
-    setCode(fileContent);
-    setProjectName(baseName);
-    setActiveProfile(DESIGN_DEFAULTS_ID);
-    setActiveParamValues({});
-
-    if (companion) {
-      setParameterSets(companion.parameterSets);
-      setCompanionJsonPath(companion.jsonPath);
+      await refreshProjectsList(false);
+      const applied = applyActivatedProject(created.meta, created.files);
       showToast(
-        `Datei "${selectedPath}" geöffnet (${Object.keys(companion.parameterSets).length} Profile)`
+        `Projekt "${created.meta.name}" (${Object.keys(created.files).length} Dateien) erstellt`
       );
-    } else {
-      setParameterSets({});
-      setCompanionJsonPath('');
-      showToast(`Datei "${selectedPath}" geöffnet`);
+      handleRender(
+        applied.mainContent,
+        created.files,
+        installedLibraries,
+        applied.targetPath,
+        applied.nextParamValues
+      );
+      extractParamsForFile(applied.mainContent, created.files, installedLibraries, applied.targetPath);
+    } catch (err: unknown) {
+      alert(`Projekt-Import fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setHubTransferMessage(null);
     }
-
-    handleRender(fileContent, updatedFiles, installedLibraries, selectedPath, {});
-    extractParamsForFile(fileContent, updatedFiles, installedLibraries, selectedPath);
   };
 
-  // Reopen any persistently saved project from IndexedDB without re-uploading
-  const handleOpenSavedProject = async (projectId: string) => {
+  // Drag & Drop handler (single JSON/STL merges into active project; ZIP/folder/.scad creates new project)
+  const handleDropFiles = async (fileList: FileList) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    if (files.length === 1 && /\.json$/i.test(files[0].name)) {
+      await handleAddFilesToActiveProject(files);
+      return;
+    }
+
+    const hasScadOrZip = files.some((f) => /\.(scad|zip)$/i.test(f.name) || Boolean(f.webkitRelativePath));
+    if (!hasScadOrZip) {
+      await handleAddFilesToActiveProject(files);
+      return;
+    }
+
+    await importFilesAsNewProject(files, 'browser');
+  };
+
+  // Open an existing project (Browser or Google Drive)
+  const handleOpenProjectFromHub = async (item: ProjectListItem) => {
     await flushPendingFileSave();
-
-    const loaded = await savedProjectsStorage.getProject(projectId);
-    if (!loaded || Object.keys(loaded.files).length === 0) {
-      await refreshSavedProjects();
-      showToast('Gespeichertes Projekt nicht gefunden');
-      return;
+    setLoadingProjectId(item.id);
+    if (item.isRemoteOnly) {
+      setHubTransferMessage(`Lade "${item.name}" aus Google Drive...`);
     }
 
-    const targetPath =
-      loaded.meta.activeFilePath && loaded.files[loaded.meta.activeFilePath] !== undefined
-        ? loaded.meta.activeFilePath
-        : pickDefaultScadPath(loaded.files);
+    try {
+      const loaded = await projectRepository.openProject(item, (done, total, cur) => {
+        setHubTransferMessage(`Lade aus Drive (${done}/${total}): ${cur || ''}`);
+      });
+      if (!loaded) {
+        showToast('Projekt konnte nicht geladen werden.');
+        return;
+      }
 
-    if (!targetPath || loaded.files[targetPath] === undefined) {
-      showToast('Keine gültige .scad-Datei in diesem Projekt');
-      return;
+      await projectRepository.updateMeta(loaded.meta.id, { updatedAt: Date.now() });
+      await refreshProjectsList(false);
+
+      const applied = applyActivatedProject(loaded.meta, loaded.files);
+      setIsProjectsHubOpen(false);
+      showToast(
+        `Projekt "${loaded.meta.name}" geöffnet (${Object.keys(loaded.files).length} Dateien${
+          applied.companionCount > 0 ? `, ${applied.companionCount} Profile` : ''
+        })`
+      );
+      handleRender(
+        applied.mainContent,
+        loaded.files,
+        installedLibraries,
+        applied.targetPath,
+        applied.nextParamValues
+      );
+      extractParamsForFile(
+        applied.mainContent,
+        loaded.files,
+        installedLibraries,
+        applied.targetPath
+      );
+
+      // Background check for updates when opening an already-cached Drive project
+      if (!item.isRemoteOnly && loaded.meta.storageType === 'gdrive' && googleDriveClient.isSignedIn() && navigator.onLine) {
+        handleSyncProject(loaded.meta.id, { silent: true }).catch(() => {});
+      }
+    } catch (err: unknown) {
+      if (err instanceof DriveAuthError) {
+        setDriveAuth(googleDriveClient.getAuthState());
+        setDriveAuthExpiredNotice(true);
+      }
+      alert(`Fehler beim Öffnen: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingProjectId(null);
+      setHubTransferMessage(null);
     }
+  };
 
-    await savedProjectsStorage.updateMeta(projectId, {
-      activeFilePath: targetPath,
-      updatedAt: Date.now()
+  const handleCreateBlankProject = async (name: string, storageType: ProjectStorageType) => {
+    await flushPendingFileSave();
+    const created = await projectRepository.createProject({
+      name,
+      storageType,
+      kind: 'blank',
+      files: { 'main.scad': DEFAULT_BLANK_SCAD },
+      activeFilePath: 'main.scad'
     });
-    await refreshSavedProjects();
-
-    const fileContent = fileContentToString(loaded.files[targetPath]);
-    const baseName =
-      targetPath.split('/').pop()?.replace(/\.scad$/i, '') || loaded.meta.name;
-    const companion = findCompanionPresetJson(targetPath, loaded.files);
-
-    setParamDefs([]);
-    setActiveProjectId(projectId);
-    setProjectFiles(loaded.files);
-    setActiveFilePath(targetPath);
-    setCode(fileContent);
-    setProjectName(baseName);
-    setActiveProfile(DESIGN_DEFAULTS_ID);
-    setActiveParamValues({});
-
-    if (companion) {
-      setParameterSets(companion.parameterSets);
-      setCompanionJsonPath(companion.jsonPath);
-      showToast(
-        `Projekt "${loaded.meta.name}" geöffnet (${loaded.meta.fileCount} Dateien, ${Object.keys(companion.parameterSets).length} Profile)`
-      );
-    } else {
-      setParameterSets({});
-      setCompanionJsonPath('');
-      showToast(`Projekt "${loaded.meta.name}" geöffnet (${loaded.meta.fileCount} Dateien)`);
-    }
-
-    handleRender(fileContent, loaded.files, installedLibraries, targetPath, {});
-    extractParamsForFile(fileContent, loaded.files, installedLibraries, targetPath);
+    await refreshProjectsList(false);
+    const applied = applyActivatedProject(created.meta, created.files);
+    showToast(`Projekt "${created.meta.name}" angelegt`);
+    handleRender(applied.mainContent, created.files, installedLibraries, applied.targetPath, {});
+    extractParamsForFile(applied.mainContent, created.files, installedLibraries, applied.targetPath);
   };
 
-  // Permanently delete a saved project from IndexedDB
-  const handleDeleteSavedProject = async (projectId: string) => {
-    if (fileSaveDebounceRef.current !== null && projectId === activeProjectId) {
+  const handleCreateTemplateProject = async (
+    template: Template,
+    name: string,
+    storageType: ProjectStorageType
+  ) => {
+    await flushPendingFileSave();
+    const created = await projectRepository.createProject({
+      name,
+      storageType,
+      kind: 'template',
+      files: { 'main.scad': template.code },
+      activeFilePath: 'main.scad'
+    });
+    await refreshProjectsList(false);
+    const applied = applyActivatedProject(created.meta, created.files);
+    showToast(`Vorlage "${created.meta.name}" erstellt`);
+    handleRender(applied.mainContent, created.files, installedLibraries, applied.targetPath, {});
+    extractParamsForFile(applied.mainContent, created.files, installedLibraries, applied.targetPath);
+  };
+
+  const handleExportProjectZip = async (itemOrActive?: ProjectListItem | null) => {
+    await flushPendingFileSave();
+    const target: ProjectListItem | ProjectMeta | null = itemOrActive || activeProjectMeta;
+    if (!target) return;
+
+    try {
+      setLoadingProjectId(target.id);
+      const res = await projectRepository.exportProjectZip(target, (done, total, cur) => {
+        setHubTransferMessage(`Lade für ZIP-Export (${done}/${total}): ${cur || ''}`);
+      });
+      showToast(`Exportiert: ${res.filename} (${res.fileCount} Dateien)`);
+    } catch (err: unknown) {
+      alert(`ZIP-Export fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingProjectId(null);
+      setHubTransferMessage(null);
+    }
+  };
+
+  const handleRenameProject = async (item: ProjectListItem, newName: string) => {
+    try {
+      const updated = await projectRepository.renameProject(item.id, newName);
+      await refreshProjectsList(false);
+      if (updated && updated.id === activeProjectId) {
+        setActiveProjectMeta(updated);
+      }
+      showToast(`Projekt umbenannt in "${newName}"`);
+    } catch (err: unknown) {
+      alert(`Umbenennen fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleDuplicateProject = async (item: ProjectListItem) => {
+    await flushPendingFileSave();
+    setLoadingProjectId(item.id);
+    setHubTransferMessage(`Dupliziere "${item.name}"...`);
+    try {
+      const dup = await projectRepository.duplicateProject(
+        item,
+        `${item.name} Kopie`,
+        item.storageType,
+        (done, total, cur) => setHubTransferMessage(`Übertrage (${done}/${total}): ${cur || ''}`)
+      );
+      await refreshProjectsList(false);
+      showToast(`Kopie "${dup.meta.name}" erstellt`);
+    } catch (err: unknown) {
+      alert(`Duplizieren fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingProjectId(null);
+      setHubTransferMessage(null);
+    }
+  };
+
+  const handleDeleteProject = async (item: ProjectListItem) => {
+    if (fileSaveDebounceRef.current !== null && item.id === activeProjectId) {
       window.clearTimeout(fileSaveDebounceRef.current);
       fileSaveDebounceRef.current = null;
     }
-    await savedProjectsStorage.deleteProject(projectId);
-    await refreshSavedProjects();
+    try {
+      await projectRepository.deleteProject(item);
+      const nextList = await refreshProjectsList(false);
 
-    if (projectId === activeProjectId) {
-      setActiveProjectId('');
-      setProjectFiles({});
-      setActiveFilePath('');
-      setCompanionJsonPath('');
-      localStorage.removeItem('webscad_active_project_id');
-      localStorage.removeItem('webscad_current_filepath');
-    }
-    showToast('Projekt aus dem Speicher entfernt');
-  };
-
-  // Import customizer presets from a JSON file in projectFiles
-  const handleImportPresetFile = (path: string, content: string) => {
-    const loaded = tryParsePresetJson(content);
-    if (loaded) {
-      const merged = { ...parameterSets, ...loaded };
-      setParameterSets(merged);
-      setCompanionJsonPath(path);
-      const firstKey = Object.keys(loaded)[0];
-      if (firstKey) {
-        const firstVals = { ...loaded[firstKey] };
-        setActiveProfile(firstKey);
-        setActiveParamValues(firstVals);
-        handleRender(code, projectFiles, installedLibraries, activeFilePath, firstVals);
+      if (item.id === activeProjectId) {
+        if (nextList.length > 0) {
+          const loaded = await projectRepository.openProject(nextList[0]);
+          if (loaded) {
+            const applied = applyActivatedProject(loaded.meta, loaded.files);
+            handleRender(
+              applied.mainContent,
+              loaded.files,
+              installedLibraries,
+              applied.targetPath,
+              applied.nextParamValues
+            );
+            extractParamsForFile(
+              applied.mainContent,
+              loaded.files,
+              installedLibraries,
+              applied.targetPath
+            );
+          }
+        } else {
+          // Ensure IDE always stays inside a valid project
+          const fallback = await projectRepository.createProject({
+            name: 'MeineBox',
+            storageType: 'browser',
+            kind: 'template',
+            files: { 'main.scad': TEMPLATES[0].code },
+            activeFilePath: 'main.scad'
+          });
+          await refreshProjectsList(false);
+          const applied = applyActivatedProject(fallback.meta, fallback.files);
+          handleRender(applied.mainContent, fallback.files, installedLibraries, applied.targetPath, {});
+          extractParamsForFile(
+            applied.mainContent,
+            fallback.files,
+            installedLibraries,
+            applied.targetPath
+          );
+        }
       }
-      showToast(`Profile aus ${path} importiert (${Object.keys(loaded).length} Profile)!`);
-    } else {
-      alert(`Konnte keine gültigen OpenSCAD-Profile in ${path} finden.`);
+      showToast(`Projekt "${item.name}" gelöscht`);
+    } catch (err: unknown) {
+      alert(`Löschen fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
-  // Clear active project from saved projects storage
-  const handleClearProjectFiles = async () => {
-    if (activeProjectId) {
-      await handleDeleteSavedProject(activeProjectId);
-      return;
+  const handleConfirmMoveProject = async (
+    proj: ProjectListItem,
+    targetStorage: ProjectStorageType,
+    options: { keepCopy: boolean; targetName: string; onProgress: (p: MoveProgress) => void }
+  ) => {
+    await flushPendingFileSave();
+    const res = await projectRepository.moveProjectStorage(proj, targetStorage, options);
+    await refreshProjectsList(googleDriveClient.isSignedIn());
+
+    if (!options.keepCopy && proj.id === activeProjectId) {
+      const applied = applyActivatedProject(res.meta, res.files, activeFilePath);
+      handleRender(
+        applied.mainContent,
+        res.files,
+        installedLibraries,
+        applied.targetPath,
+        applied.nextParamValues
+      );
     }
-    setProjectFiles({});
-    setActiveFilePath('');
-    setCompanionJsonPath('');
-    localStorage.removeItem('webscad_current_filepath');
-    showToast('Projektdateien geleert');
+
+    showToast(
+      options.keepCopy
+        ? `Kopie "${res.meta.name}" in ${
+            targetStorage === 'gdrive' ? 'Google Drive' : 'Browser'
+          } erstellt`
+        : `"${res.meta.name}" nach ${
+            targetStorage === 'gdrive' ? 'Google Drive' : 'Browser'
+          } verschoben`
+    );
   };
 
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      processFiles(e.target.files);
+  const handleResolveConflicts = async (resolutions: Record<string, ConflictResolution>) => {
+    if (!syncConflicts) return;
+    const res = await projectRepository.resolveSyncConflicts(
+      syncConflicts.projectId,
+      resolutions,
+      syncConflicts.items
+    );
+    await refreshProjectsList(false);
+    if (res.meta.id === activeProjectId) {
+      setActiveProjectMeta(res.meta);
+      setProjectFiles(res.files);
+      const nextPath =
+        res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
+      if (nextPath && res.files[nextPath] !== undefined) {
+        const nextCode = fileContentToString(res.files[nextPath]);
+        setActiveFilePath(nextPath);
+        setCode(nextCode);
+        handleRender(nextCode, res.files, installedLibraries, nextPath, activeParamValues);
+        extractParamsForFile(nextCode, res.files, installedLibraries, nextPath);
+      }
     }
-    e.target.value = '';
+    setSyncConflicts(null);
+    showToast('Sync-Konflikte erfolgreich gelöst');
   };
 
-  const handleFolderInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      processFiles(e.target.files);
-    }
-    e.target.value = '';
-  };
-
-  // Keyboard shortcuts (Ctrl+O to open, F6 to render like OpenSCAD)
+  // Global keyboard shortcuts (Ctrl/Cmd+S to save & sync, Ctrl/Cmd+O to open Hub, F6 to render)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'o') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        fileInputRef.current?.click();
+        flushPendingFileSave().then(() => {
+          const meta = activeProjectMetaRef.current;
+          if (meta?.storageType === 'gdrive' && googleDriveClient.isSignedIn() && navigator.onLine) {
+            handleSyncProject(meta.id, { pushOnly: true }).catch(() => {});
+          } else {
+            showToast('Projekt lokal gespeichert');
+          }
+        });
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        setIsProjectsHubOpen(true);
       } else if (e.key === 'F6') {
         e.preventDefault();
         e.stopPropagation();
@@ -955,31 +1666,21 @@ export function App() {
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [handleRender, isWasmReady]);
+  }, [handleRender, isWasmReady, flushPendingFileSave, handleSyncProject, showToast]);
 
-  // Export File Helper
-  const downloadBlob = (blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
+  const activeFileBaseName =
+    (activeFilePath ? activeFilePath.split('/').pop()?.replace(/\.scad$/i, '') : '') ||
+    projectDisplayName;
 
-  // Export STL
   const handleExportSTL = () => {
     if (!stlBuffer) {
       alert('Bitte zuerst rendern!');
       return;
     }
     const blob = new Blob([stlBuffer], { type: 'model/stl' });
-    downloadBlob(blob, `${projectName}.stl`);
+    downloadBlob(blob, `${activeFileBaseName}.stl`);
   };
 
-  // Export 3MF
   const handleExport3MF = async () => {
     try {
       setIsRendering(true);
@@ -993,33 +1694,30 @@ export function App() {
         Object.keys(activeParamValues).length > 0 ? activeParamValues : undefined
       );
       const blob = new Blob([res.buffer], { type: 'model/3mf' });
-      downloadBlob(blob, `${projectName}.3mf`);
-    } catch (err: any) {
-      alert('3MF Export fehlgeschlagen: ' + err.message);
+      downloadBlob(blob, `${activeFileBaseName}.3mf`);
+    } catch (err: unknown) {
+      alert('3MF Export fehlgeschlagen: ' + (err instanceof Error ? err.message : String(err)));
     } finally {
       setIsRendering(false);
     }
   };
 
-  // Export SCAD Code
   const handleExportSCAD = () => {
-    const blob = new Blob([code], { type: 'text/plain' });
-    downloadBlob(blob, `${projectName}.scad`);
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    downloadBlob(blob, `${activeFileBaseName}.scad`);
   };
 
-  // Android Web Share API
   const handleShare = async () => {
     if (!stlBuffer) {
       alert('Bitte zuerst rendern!');
       return;
     }
-
     try {
-      const file = new File([stlBuffer], `${projectName}.stl`, { type: 'model/stl' });
+      const file = new File([stlBuffer], `${activeFileBaseName}.stl`, { type: 'model/stl' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
-          title: `${projectName}.stl`,
+          title: `${activeFileBaseName}.stl`,
           text: 'OpenSCAD 3D Modell exportiert mit WebSCAD'
         });
       } else {
@@ -1030,22 +1728,44 @@ export function App() {
     }
   };
 
-  const activeProjectMeta = savedProjects.find((p) => p.id === activeProjectId);
-  const projectFileCount = Object.keys(projectFiles).length;
-  const renderActiveFileBar = () =>
-    projectFileCount > 0 ? (
-      <button
-        type="button"
-        onClick={() => setIsProjectFilesOpen(true)}
-        title="Projekt-Dateien öffnen"
-        className="w-full h-7 bg-slate-900 hover:bg-slate-800/80 border-b border-slate-800 px-3 flex items-center gap-1.5 text-xs text-slate-300 shrink-0 select-none text-left transition-colors"
-      >
+  const handleImportPresetFile = (path: string, content: string) => {
+    const loaded = tryParsePresetJson(content);
+    if (loaded) {
+      const merged = { ...parameterSets, ...loaded };
+      setParameterSets(merged);
+      setCompanionJsonPath(path);
+      const firstKey = Object.keys(loaded)[0];
+      if (firstKey) {
+        const firstVals = { ...loaded[firstKey] };
+        setActiveProfile(firstKey);
+        setActiveParamValues(firstVals);
+        handleRender(code, projectFiles, installedLibraries, activeFilePath, firstVals);
+      }
+      setViewMode('customizer');
+      showToast(`Profile aus ${path} geladen (${Object.keys(loaded).length} Profile)!`);
+    } else {
+      alert(`Konnte keine gültigen OpenSCAD-Profile in ${path} finden.`);
+    }
+  };
+
+  const renderActiveFileBar = () => (
+    <button
+      type="button"
+      onClick={() => setIsSidebarOpen((prev) => !prev)}
+      title="Projekt-Explorer ein-/ausblenden"
+      className="w-full h-7 bg-slate-900 hover:bg-slate-800/80 border-b border-slate-800 px-3 flex items-center justify-between gap-2 text-xs text-slate-300 shrink-0 select-none text-left transition-colors"
+    >
+      <div className="flex items-center gap-1.5 min-w-0">
         <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
         <span className="truncate font-mono text-[11px] text-slate-200 font-medium">
-          {activeFilePath || `${projectName}.scad`}
+          {activeFilePath || 'main.scad'}
         </span>
-      </button>
-    ) : null;
+      </div>
+      <span className="text-[10px] font-mono text-slate-500 shrink-0">
+        {activeProjectMeta?.name}
+      </span>
+    </button>
+  );
 
   return (
     <div
@@ -1063,26 +1783,51 @@ export function App() {
         e.preventDefault();
         setIsDraggingOver(false);
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          processFiles(e.dataTransfer.files);
+          handleDropFiles(e.dataTransfer.files);
         }
       }}
     >
-      {/* Hidden file input for opening .scad projects, .zip archives, .stl assets, or .json presets */}
+      {/* Hidden Input: add files into the currently active project */}
       <input
-        ref={fileInputRef}
+        ref={addFilesInputRef}
         type="file"
-        accept=".scad,.json,.zip,.stl,.3mf,.svg,.dxf,.off,.amf,.png,application/zip,text/plain"
+        accept=".scad,.json,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.txt,text/plain"
         multiple
-        onChange={handleFileInputChange}
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            handleAddFilesToActiveProject(e.target.files);
+          }
+          e.target.value = '';
+        }}
         className="hidden"
       />
 
-      {/* Hidden folder input */}
+      {/* Hidden Input: import .scad / .zip / assets as a new project */}
       <input
-        ref={folderInputRef}
+        ref={newProjectFileInputRef}
         type="file"
-        {...({ webkitdirectory: '', directory: '', multiple: true } as any)}
-        onChange={handleFolderInputChange}
+        accept=".scad,.json,.zip,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,application/zip,text/plain"
+        multiple
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            importFilesAsNewProject(e.target.files, importTargetStorageRef.current);
+          }
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+
+      {/* Hidden Input: import folder as a new project */}
+      <input
+        ref={newProjectFolderInputRef}
+        type="file"
+        {...({ webkitdirectory: '', directory: '', multiple: true } as React.InputHTMLAttributes<HTMLInputElement>)}
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            importFilesAsNewProject(e.target.files, importTargetStorageRef.current);
+          }
+          e.target.value = '';
+        }}
         className="hidden"
       />
 
@@ -1094,28 +1839,46 @@ export function App() {
         </div>
       )}
 
+      {/* Transfer Progress Indicator (when Projects Hub is closed) */}
+      {hubTransferMessage && !isProjectsHubOpen && (
+        <div className="absolute top-14 right-3 z-50 bg-slate-900/95 border border-cyan-500/50 text-cyan-200 px-3.5 py-2 rounded-2xl shadow-2xl flex items-center gap-2 text-xs backdrop-blur-md max-w-[85vw]">
+          <Loader2 className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+          <span className="truncate">{hubTransferMessage}</span>
+        </div>
+      )}
+
       {/* Drag & Drop Overlay */}
       {isDraggingOver && (
         <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-sm border-2 border-dashed border-amber-400 flex flex-col items-center justify-center gap-3 p-6 pointer-events-none">
           <UploadCloud className="w-16 h-16 text-amber-400 animate-bounce" />
-          <div className="text-lg font-bold text-slate-100">.scad, .stl, .zip oder .json hier ablegen</div>
+          <div className="text-lg font-bold text-slate-100">
+            .scad, .stl, .zip oder Ordner hier ablegen
+          </div>
           <div className="text-xs text-slate-400">
-            Wird sofort geöffnet, entpackt und gerendert
+            Assets werden zum aktiven Projekt hinzugefügt; Archive/Ordner legen ein Projekt an
           </div>
         </div>
       )}
 
-      {/* Top Header */}
+      {/* Top IDE Header */}
       <Header
-        projectName={projectName}
-        onProjectNameChange={setProjectName}
+        activeProjectMeta={activeProjectMeta}
+        projectFilesCount={Object.keys(projectFiles).length}
+        isSidebarOpen={isSidebarOpen}
+        onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
+        isSyncing={isSyncing}
+        onSyncNow={() => handleSyncProject(activeProjectId)}
         isRendering={isRendering}
         isWasmReady={isWasmReady}
         onRender={() => handleRender()}
-        onOpenTemplates={() => setIsTemplatesOpen(true)}
-        onOpenFileClick={() => fileInputRef.current?.click()}
-        onOpenFolderClick={() => folderInputRef.current?.click()}
+        onOpenProjectsHub={() => {
+          setIsProjectsHubOpen(true);
+          if (googleDriveClient.isSignedIn() && driveConfig.rootFolderId && navigator.onLine) {
+            refreshProjectsList(true);
+          }
+        }}
         onOpenLibraries={() => setIsLibrariesOpen(true)}
+        onExportProjectZip={() => handleExportProjectZip(null)}
         onExportSTL={handleExportSTL}
         onExport3MF={handleExport3MF}
         onExportSCAD={handleExportSCAD}
@@ -1124,47 +1887,28 @@ export function App() {
         hasErrors={hasErrors}
         hasWarnings={hasWarnings}
         durationMs={durationMs}
-        projectFilesCount={Object.keys(projectFiles).length}
-        onOpenProjectFiles={() => setIsProjectFilesOpen(true)}
-        savedProjects={savedProjects}
-        activeProjectId={activeProjectId}
-        onOpenSavedProject={handleOpenSavedProject}
       />
 
-      {/* Missing Include Banner (Dynamic Auto-Resolver) */}
-      {missingInclude && (
-        <div className="bg-amber-500/15 border-b border-amber-500/30 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
+      {/* Google Drive Session Expired Banner */}
+      {driveAuthExpiredNotice && (
+        <div className="bg-cyan-500/15 border-b border-cyan-500/30 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
           <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-            <div className="text-slate-200 truncate">
-              <span>Fehlende Bibliothek: </span>
-              <code className="text-amber-300 font-mono font-bold bg-amber-500/20 px-1 py-0.5 rounded">
-                {missingInclude}
-              </code>
-            </div>
+            <Cloud className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span className="text-slate-200 truncate">
+              Google-Drive-Sitzung abgelaufen — lokale Änderungen sind sicher zwischengespeichert.
+            </span>
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
-              onClick={handleDownloadMissingInclude}
-              disabled={isResolvingInclude}
-              className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1 shadow-sm active:scale-95 transition-all text-[11px]"
+              type="button"
+              onClick={() => setIsDriveSettingsOpen(true)}
+              className="px-2.5 py-1 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-lg text-[11px]"
             >
-              {isResolvingInclude ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <Download className="w-3 h-3" />
-              )}
-              <span>Aus Web laden</span>
+              Neu verbinden
             </button>
             <button
-              onClick={() => setIsLibrariesOpen(true)}
-              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px]"
-            >
-              Verwalten
-            </button>
-            <button
-              onClick={() => setMissingInclude(null)}
+              type="button"
+              onClick={() => setDriveAuthExpiredNotice(false)}
               className="p-1 hover:bg-slate-800 text-slate-400 rounded"
             >
               <X className="w-3.5 h-3.5" />
@@ -1173,119 +1917,212 @@ export function App() {
         </div>
       )}
 
-      {/* Main Content Area */}
-      <main className="flex-1 flex flex-col min-h-0 relative overflow-hidden">
-        {/* Split View */}
-        {viewMode === 'split' && (
-          <div
-            className={`flex h-full w-full ${
-              splitOrientation === 'side-by-side' ? 'flex-row-reverse' : 'flex-col'
-            }`}
-          >
-            <div
-              className={`relative min-h-0 min-w-0 border-slate-800 ${
-                splitOrientation === 'side-by-side'
-                  ? 'w-1/2 h-full border-l'
-                  : 'h-[45%] w-full border-b'
-              }`}
-            >
-              <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} />
-
-              {/* Split Orientation Toggle (Übereinander / Nebeneinander) */}
-              {!isRendering && (
-                <div
-                  role="group"
-                  aria-label="Anordnung im geteilten Modus"
-                  className="absolute top-3 left-3 z-10 flex items-center gap-1 bg-slate-900/85 backdrop-blur-md p-1 rounded-xl border border-slate-700/70 shadow-lg"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={splitOrientation === 'stacked'}
-                    onClick={() => setSplitOrientation('stacked')}
-                    title="Übereinander (3D oben, Code unten)"
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
-                      splitOrientation === 'stacked'
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'text-slate-400 hover:text-slate-200 border-transparent'
-                    }`}
-                  >
-                    <SplitSquareVertical className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden sm:inline">Übereinander</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={splitOrientation === 'side-by-side'}
-                    onClick={() => setSplitOrientation('side-by-side')}
-                    title="Nebeneinander (Code links, 3D rechts)"
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
-                      splitOrientation === 'side-by-side'
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'text-slate-400 hover:text-slate-200 border-transparent'
-                    }`}
-                  >
-                    <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden sm:inline">Nebeneinander</span>
-                  </button>
-                </div>
+      {/* Missing Include / Library Banner */}
+      {missingIncludes.length > 0 && (
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="text-slate-200 truncate flex items-center gap-1.5">
+              <span className="shrink-0">Fehlende Bibliothek:</span>
+              <code className="text-amber-300 font-mono font-bold bg-amber-500/20 px-1.5 py-0.5 rounded truncate">
+                {missingIncludes[0]}
+              </code>
+              {missingIncludes.length > 1 && (
+                <span className="text-[10px] font-mono bg-amber-500/25 text-amber-200 px-1.5 py-0.5 rounded shrink-0">
+                  +{missingIncludes.length - 1} weitere
+                </span>
               )}
             </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {missingIncludes.some((p) => libraryResolver.getDownloadUrl(p) !== null) && (
+              <button
+                type="button"
+                onClick={handleDownloadMissingInclude}
+                disabled={isResolvingInclude}
+                className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1 shadow-sm active:scale-95 transition-all text-[11px] max-w-[190px]"
+              >
+                {isResolvingInclude ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <Download className="w-3 h-3 shrink-0" />
+                )}
+                <span className="truncate">
+                  {isResolvingInclude && resolveProgressText
+                    ? resolveProgressText
+                    : 'Aus Web laden'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setIsLibrariesOpen(true)}
+              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px]"
+            >
+              Verwalten
+            </button>
+            <button
+              type="button"
+              onClick={() => setMissingIncludes([])}
+              className="p-1 hover:bg-slate-800 text-slate-400 rounded"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* IDE Workspace Container: Stable Sidebar + Main order prevents Viewport3D/CodeEditor remounts */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        <ProjectSidebar
+          isOpen={isSidebarOpen}
+          onClose={() => setIsSidebarOpen(false)}
+          projectMeta={activeProjectMeta}
+          projectFiles={projectFiles}
+          activeFilePath={activeFilePath}
+          isSyncing={isSyncing}
+          onSelectFile={handleSelectProjectFile}
+          onImportPresetFile={handleImportPresetFile}
+          onInsertImportSnippet={handleInsertImportSnippet}
+          onCreateFile={handleCreateFileInProject}
+          onRenameFile={handleRenameFileInProject}
+          onDeleteFile={handleDeleteFileInProject}
+          onDownloadFile={(relPath) => {
+            const content = projectFiles[relPath];
+            if (content !== undefined) exportSingleFile(relPath, content);
+          }}
+          onAddFilesClick={() => addFilesInputRef.current?.click()}
+          onOpenProjectsHub={() => {
+            setIsProjectsHubOpen(true);
+            if (googleDriveClient.isSignedIn() && driveConfig.rootFolderId && navigator.onLine) {
+              refreshProjectsList(true);
+            }
+          }}
+          onSyncNow={() => handleSyncProject(activeProjectId)}
+          onExportProjectZip={() => handleExportProjectZip(null)}
+          onMoveProject={() => {
+            if (activeProjectMeta) {
+              setMoveTargetProject({ ...activeProjectMeta, isRemoteOnly: false });
+            }
+          }}
+        />
+
+        {/* Main Editor & Viewport Area */}
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 relative overflow-hidden">
+          {(viewMode === 'split' || viewMode === 'customizer') && (
             <div
-              className={`relative flex flex-col min-h-0 min-w-0 ${
-                splitOrientation === 'side-by-side' ? 'w-1/2 h-full' : 'h-[55%] w-full'
+              className={`flex h-full w-full ${
+                splitOrientation === 'side-by-side' ? 'flex-row-reverse' : 'flex-col'
               }`}
             >
+              <div
+                className={`relative min-h-0 min-w-0 border-slate-800 ${
+                  splitOrientation === 'side-by-side'
+                    ? 'w-1/2 h-full border-l'
+                    : 'h-[45%] w-full border-b'
+                }`}
+              >
+                <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} modelKey={stlModelKey} />
+
+                {!isRendering && (
+                  <div
+                    role="group"
+                    aria-label="Anordnung im geteilten Modus"
+                    className="absolute top-3 left-3 z-10 flex items-center gap-1 bg-slate-900/85 backdrop-blur-md p-1 rounded-xl border border-slate-700/70 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={splitOrientation === 'stacked'}
+                      onClick={() => setSplitOrientation('stacked')}
+                      title={
+                        viewMode === 'customizer'
+                          ? 'Übereinander (3D oben, Customizer unten)'
+                          : 'Übereinander (3D oben, Code unten)'
+                      }
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
+                        splitOrientation === 'stacked'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : 'text-slate-400 hover:text-slate-200 border-transparent'
+                      }`}
+                    >
+                      <SplitSquareVertical className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Übereinander</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={splitOrientation === 'side-by-side'}
+                      onClick={() => setSplitOrientation('side-by-side')}
+                      title={
+                        viewMode === 'customizer'
+                          ? 'Nebeneinander (Customizer links, 3D rechts)'
+                          : 'Nebeneinander (Code links, 3D rechts)'
+                      }
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
+                        splitOrientation === 'side-by-side'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : 'text-slate-400 hover:text-slate-200 border-transparent'
+                      }`}
+                    >
+                      <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Nebeneinander</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div
+                className={`relative flex flex-col min-h-0 min-w-0 ${
+                  splitOrientation === 'side-by-side' ? 'w-1/2 h-full' : 'h-[55%] w-full'
+                }`}
+              >
+                {renderActiveFileBar()}
+                <div className="flex-1 min-h-0 relative">
+                  {viewMode === 'split' ? (
+                    <CodeEditor code={code} onChange={handleCodeChange} />
+                  ) : (
+                    <Customizer
+                      paramDefs={paramDefs}
+                      isLoadingParams={isLoadingParams}
+                      projectName={activeFileBaseName}
+                      companionJsonPath={companionJsonPath}
+                      onRender={(overrideVals) =>
+                        handleRender(
+                          code,
+                          projectFiles,
+                          installedLibraries,
+                          activeFilePath,
+                          overrideVals ?? activeParamValues
+                        )
+                      }
+                      parameterSets={parameterSets}
+                      onParameterSetsChange={handleParameterSetsChange}
+                      activeProfile={activeProfile}
+                      onActiveProfileChange={setActiveProfile}
+                      activeParamValues={activeParamValues}
+                      onActiveParamValuesChange={handleActiveParamValuesChange}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {viewMode === 'code' && (
+            <div className="h-full w-full flex flex-col min-h-0">
               {renderActiveFileBar()}
               <div className="flex-1 min-h-0 relative">
                 <CodeEditor code={code} onChange={handleCodeChange} />
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Fullscreen Code View */}
-        {viewMode === 'code' && (
-          <div className="h-full w-full flex flex-col min-h-0">
-            {renderActiveFileBar()}
-            <div className="flex-1 min-h-0 relative">
-              <CodeEditor code={code} onChange={handleCodeChange} />
+          {viewMode === '3d' && (
+            <div className="h-full w-full">
+              <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} modelKey={stlModelKey} />
             </div>
-          </div>
-        )}
-
-        {/* Fullscreen 3D View */}
-        {viewMode === '3d' && (
-          <div className="h-full w-full">
-            <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} />
-          </div>
-        )}
-
-        {/* Customizer View */}
-        {viewMode === 'customizer' && (
-          <div className="h-full w-full">
-            <Customizer
-              paramDefs={paramDefs}
-              isLoadingParams={isLoadingParams}
-              projectName={projectName}
-              companionJsonPath={companionJsonPath}
-              onRender={(overrideVals) =>
-                handleRender(
-                  code,
-                  projectFiles,
-                  installedLibraries,
-                  activeFilePath,
-                  overrideVals ?? activeParamValues
-                )
-              }
-              parameterSets={parameterSets}
-              onParameterSetsChange={handleParameterSetsChange}
-              activeProfile={activeProfile}
-              onActiveProfileChange={setActiveProfile}
-              activeParamValues={activeParamValues}
-              onActiveParamValuesChange={handleActiveParamValuesChange}
-            />
-          </div>
-        )}
-      </main>
+          )}
+        </main>
+      </div>
 
       {/* Bottom Console Drawer */}
       <ConsoleDrawer
@@ -1303,6 +2140,7 @@ export function App() {
       {/* Mobile Bottom Navigation Bar */}
       <nav className="flex items-center justify-around bg-slate-900 border-t border-slate-800 py-1.5 px-2 shrink-0 pb-[max(0.5rem,var(--sab))]">
         <button
+          type="button"
           onClick={() => setViewMode('code')}
           className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
             viewMode === 'code'
@@ -1315,6 +2153,7 @@ export function App() {
         </button>
 
         <button
+          type="button"
           onClick={() => {
             if (viewMode === 'split') {
               setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'));
@@ -1344,6 +2183,7 @@ export function App() {
         </button>
 
         <button
+          type="button"
           onClick={() => setViewMode('3d')}
           className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
             viewMode === '3d'
@@ -1356,7 +2196,21 @@ export function App() {
         </button>
 
         <button
-          onClick={() => setViewMode('customizer')}
+          type="button"
+          onClick={() => {
+            if (viewMode === 'customizer') {
+              setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'));
+            } else {
+              setViewMode('customizer');
+            }
+          }}
+          title={
+            viewMode === 'customizer'
+              ? `Anordnung wechseln (aktuell: ${
+                  splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
+                })`
+              : 'Customizer mit 3D-Vorschau öffnen (nochmal tippen zum Drehen)'
+          }
           className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
             viewMode === 'customizer'
               ? 'text-amber-400 font-semibold bg-amber-500/10'
@@ -1368,48 +2222,84 @@ export function App() {
         </button>
       </nav>
 
-      {/* Templates / Project Dialog */}
-      <TemplatesModal
-        isOpen={isTemplatesOpen}
-        onClose={() => setIsTemplatesOpen(false)}
-        savedProjects={savedProjects}
+      {/* Projects Hub Modal */}
+      <ProjectsHubModal
+        isOpen={isProjectsHubOpen}
+        onClose={() => setIsProjectsHubOpen(false)}
+        projects={projectsList}
         activeProjectId={activeProjectId}
-        onOpenSavedProject={handleOpenSavedProject}
-        onDeleteSavedProject={handleDeleteSavedProject}
-        onSelectTemplate={async (tmpl: Template) => {
-          await flushPendingFileSave();
-          setParamDefs([]);
-          setActiveProjectId('');
-          setCode(tmpl.code);
-          setActiveFilePath('');
-          setProjectName(tmpl.name.replace(/\s+/g, ''));
-          setProjectFiles({});
-          setCompanionJsonPath('');
-          setParameterSets({});
-          setActiveProfile(DESIGN_DEFAULTS_ID);
-          setActiveParamValues({});
-          handleRender(tmpl.code, {}, installedLibraries, '', {});
-          extractParamsForFile(tmpl.code, {}, installedLibraries, '');
+        driveConfig={driveConfig}
+        driveAuth={driveAuth}
+        isDiscoveringDrive={isDiscoveringDrive}
+        loadingProjectId={loadingProjectId}
+        transferMessage={hubTransferMessage}
+        onRefreshProjects={async () => {
+          await refreshProjectsList(true);
         }}
-        onNewProject={async () => {
-          await flushPendingFileSave();
-          const defaultCode = '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
-          setParamDefs([]);
-          setActiveProjectId('');
-          setCode(defaultCode);
-          setActiveFilePath('');
-          setProjectName('NeuesProjekt');
-          setProjectFiles({});
-          setCompanionJsonPath('');
-          setParameterSets({});
-          setActiveProfile(DESIGN_DEFAULTS_ID);
-          setActiveParamValues({});
-          handleRender(defaultCode, {}, installedLibraries, '', {});
-          extractParamsForFile(defaultCode, {}, installedLibraries, '');
+        onOpenProject={handleOpenProjectFromHub}
+        onCreateBlankProject={handleCreateBlankProject}
+        onCreateTemplateProject={handleCreateTemplateProject}
+        onImportFilesForNewProject={(targetStorage) => {
+          importTargetStorageRef.current = targetStorage;
+          newProjectFileInputRef.current?.click();
         }}
-        onOpenFileClick={() => fileInputRef.current?.click()}
-        onOpenFolderClick={() => folderInputRef.current?.click()}
+        onImportFolderForNewProject={(targetStorage) => {
+          importTargetStorageRef.current = targetStorage;
+          newProjectFolderInputRef.current?.click();
+        }}
+        onExportProjectZip={(item) => handleExportProjectZip(item)}
+        onOpenMoveModal={(item) => {
+          setIsProjectsHubOpen(false);
+          setMoveTargetProject(item);
+        }}
+        onRenameProject={handleRenameProject}
+        onDuplicateProject={handleDuplicateProject}
+        onDeleteProject={handleDeleteProject}
+        onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
         onOpenLibraries={() => setIsLibrariesOpen(true)}
+      />
+
+      {/* Move Storage Modal */}
+      <MoveProjectModal
+        isOpen={Boolean(moveTargetProject)}
+        project={moveTargetProject}
+        driveConfig={driveConfig}
+        driveAuth={driveAuth}
+        onClose={() => setMoveTargetProject(null)}
+        onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
+        onConfirmMove={handleConfirmMoveProject}
+      />
+
+      {/* Google Drive Settings Modal */}
+      <DriveSettingsModal
+        isOpen={isDriveSettingsOpen}
+        onClose={() => setIsDriveSettingsOpen(false)}
+        driveConfig={driveConfig}
+        driveAuth={driveAuth}
+        onConfigUpdated={(nextCfg) => {
+          setDriveConfig(nextCfg);
+          if (googleDriveClient.isSignedIn() && nextCfg.rootFolderId) {
+            refreshProjectsList(true);
+          }
+        }}
+        onAuthChanged={async (nextAuth) => {
+          setDriveAuth(nextAuth);
+          setDriveAuthExpiredNotice(false);
+          if (nextAuth.isSignedIn) {
+            await refreshProjectsList(true);
+          } else {
+            await refreshProjectsList(false);
+          }
+        }}
+      />
+
+      {/* Sync Conflict Resolution Modal */}
+      <SyncConflictModal
+        isOpen={Boolean(syncConflicts)}
+        projectName={syncConflicts?.projectName || ''}
+        conflicts={syncConflicts?.items || []}
+        onClose={() => setSyncConflicts(null)}
+        onResolve={handleResolveConflicts}
       />
 
       {/* Dynamic Libraries Manager Dialog */}
@@ -1421,21 +2311,6 @@ export function App() {
           handleRender(code, projectFiles, libs, activeFilePath, activeParamValues);
           extractParamsForFile(code, projectFiles, libs, activeFilePath);
         }}
-      />
-
-      {/* Project Files Explorer Dialog */}
-      <ProjectFilesModal
-        isOpen={isProjectFilesOpen}
-        onClose={() => setIsProjectFilesOpen(false)}
-        projectFiles={projectFiles}
-        activeFilePath={activeFilePath}
-        onSelectFile={handleSelectProjectFile}
-        onImportPresetFile={handleImportPresetFile}
-        onClearProjectFiles={handleClearProjectFiles}
-        onOpenFolderClick={() => folderInputRef.current?.click()}
-        onOpenFileClick={() => fileInputRef.current?.click()}
-        projectTitle={activeProjectMeta?.name}
-        onSwitchProject={savedProjects.length > 0 ? () => setIsTemplatesOpen(true) : undefined}
       />
     </div>
   );
