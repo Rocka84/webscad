@@ -48,6 +48,9 @@ export interface DriveApiAdapter {
   saveConfig(patch: Partial<GoogleDriveConfig>): GoogleDriveConfig;
   hasDefaultClientId(): boolean;
   getEffectiveClientId(config?: GoogleDriveConfig): string;
+  isGisLoaded(): boolean;
+  preloadGis(): Promise<void>;
+  cancelSignIn(): void;
   isSignedIn(): boolean;
   getUserInfo(): DriveUserInfo | null;
   getAuthState(): DriveAuthState;
@@ -88,6 +91,9 @@ const TOKEN_STORAGE_KEY = 'webscad_gdrive_token';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
+const GIS_LOAD_TIMEOUT_MS = 12_000;
+const SIGN_IN_TIMEOUT_MS = 180_000;
+const USER_INFO_TIMEOUT_MS = 15_000;
 
 interface StoredTokenSession {
   accessToken: string;
@@ -209,6 +215,7 @@ interface GisGlobal {
 export class GoogleDriveClient implements DriveApiAdapter {
   private tokenSession: StoredTokenSession | null = null;
   private gisLoadPromise: Promise<void> | null = null;
+  private cancelActiveTokenRequest: (() => void) | null = null;
   private folderEnsureLocks = new Map<string, Promise<string>>();
 
   constructor() {
@@ -336,39 +343,183 @@ export class GoogleDriveClient implements DriveApiAdapter {
     };
   }
 
+  private getLoadedOauth2() {
+    if (typeof window === 'undefined') return null;
+    return (window as unknown as { google?: GisGlobal }).google?.accounts?.oauth2 || null;
+  }
+
+  public isGisLoaded(): boolean {
+    return Boolean(this.getLoadedOauth2());
+  }
+
+  public preloadGis(): Promise<void> {
+    return this.ensureGisLoaded();
+  }
+
+  public cancelSignIn(): void {
+    this.cancelActiveTokenRequest?.();
+  }
+
+  private removeScriptElement(script: HTMLScriptElement): void {
+    if (typeof script.remove === 'function') {
+      script.remove();
+    } else {
+      script.parentNode?.removeChild(script);
+    }
+  }
+
   private async ensureGisLoaded(): Promise<void> {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
       throw new Error('Google Sign-In ist nur im Browser verfügbar.');
     }
-    const g = (window as unknown as { google?: GisGlobal }).google;
-    if (g?.accounts?.oauth2) return;
+    if (this.getLoadedOauth2()) return;
     if (this.gisLoadPromise) return this.gisLoadPromise;
 
-    this.gisLoadPromise = new Promise<void>((resolve, reject) => {
-      const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SCRIPT_URL}"]`);
-      if (existing) {
-        existing.addEventListener('load', () => resolve(), { once: true });
-        existing.addEventListener(
-          'error',
-          () => reject(new Error('Google Identity Services Script konnte nicht geladen werden.')),
-          { once: true }
-        );
-        return;
-      }
+    // Remove stale script tags left behind by a failed/timed-out earlier attempt
+    const staleScripts = document.querySelectorAll?.<HTMLScriptElement>(`script[src="${GIS_SCRIPT_URL}"]`);
+    staleScripts?.forEach((el) => this.removeScriptElement(el));
 
+    this.gisLoadPromise = new Promise<void>((resolve, reject) => {
       const script = document.createElement('script');
       script.src = GIS_SCRIPT_URL;
       script.async = true;
       script.defer = true;
-      script.onload = () => resolve();
-      script.onerror = () => {
-        this.gisLoadPromise = null;
-        reject(new Error('Google Identity Services Script konnte nicht geladen werden (Offline?).'));
+
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        script.onload = null;
+        script.onerror = null;
       };
+
+      const fail = (message: string, removeTag = true) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (removeTag) {
+          this.removeScriptElement(script);
+        }
+        this.gisLoadPromise = null;
+        reject(new Error(message));
+      };
+
+      const timer = setTimeout(() => {
+        fail(
+          'Zeitüberschreitung beim Laden des Google-Anmeldeskripts (accounts.google.com). Prüfe Internetverbindung oder Blocker.'
+        );
+      }, GIS_LOAD_TIMEOUT_MS);
+
+      script.onload = () => {
+        if (settled) return;
+        if (this.getLoadedOauth2()) {
+          settled = true;
+          cleanup();
+          this.gisLoadPromise = null;
+          resolve();
+          return;
+        }
+        fail(
+          'Google-Anmeldeskript wurde geladen, aber Google OAuth ist nicht verfügbar (evtl. durch Blocker eingeschränkt).'
+        );
+      };
+
+      script.onerror = () => {
+        fail(
+          'Google-Anmeldeskript (accounts.google.com) konnte nicht geladen werden (Offline oder Werbe-/Tracking-Blocker?).'
+        );
+      };
+
       document.head.appendChild(script);
     });
 
     return this.gisLoadPromise;
+  }
+
+  private requestTokenInteractive(
+    oauth2: NonNullable<NonNullable<GisGlobal['accounts']>['oauth2']>,
+    clientId: string,
+    interactive: boolean,
+    loadedDuringClick: boolean
+  ): Promise<{ accessToken: string; expiresAt: number }> {
+    this.cancelActiveTokenRequest?.();
+
+    return new Promise<{ accessToken: string; expiresAt: number }>((resolve, reject) => {
+      let settled = false;
+
+      const cancelFn = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new DriveAuthError('Google-Anmeldung abgebrochen.'));
+      };
+
+      const cleanup = () => {
+        clearTimeout(timeoutId);
+        if (this.cancelActiveTokenRequest === cancelFn) {
+          this.cancelActiveTokenRequest = null;
+        }
+      };
+
+      const timeoutId = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          new DriveAuthError(
+            'Zeitüberschreitung bei der Google-Anmeldung. Bitte erneut versuchen.'
+          )
+        );
+      }, SIGN_IN_TIMEOUT_MS);
+
+      this.cancelActiveTokenRequest = cancelFn;
+
+      try {
+        const client = oauth2.initTokenClient({
+          client_id: clientId,
+          scope: DRIVE_SCOPE,
+          callback: (resp: GisTokenResponse) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (resp.error || !resp.access_token) {
+              reject(
+                new DriveAuthError(
+                  resp.error_description || resp.error || 'Google-Anmeldung fehlgeschlagen.'
+                )
+              );
+              return;
+            }
+            const expiresInSec = Number(resp.expires_in) || 3600;
+            resolve({
+              accessToken: resp.access_token,
+              expiresAt: Date.now() + Math.max(60, expiresInSec - 60) * 1000
+            });
+          },
+          error_callback: (err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            let message = err?.message || 'Google-Anmeldung abgebrochen.';
+            if (err?.type === 'popup_closed') {
+              message = 'Google-Anmeldefenster wurde geschlossen.';
+            } else if (err?.type === 'popup_failed_to_open') {
+              message = loadedDuringClick
+                ? 'Google-Anmeldeskript wurde gerade erst geladen – bitte noch einmal auf „Mit Google anmelden“ tippen.'
+                : 'Das Google-Anmeldefenster wurde vom Browser blockiert. Bitte Pop-ups für diese Seite erlauben und erneut versuchen.';
+            }
+            reject(new DriveAuthError(message));
+          }
+        });
+
+        client.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      }
+    });
   }
 
   public async signIn(interactive = true): Promise<DriveUserInfo> {
@@ -382,50 +533,24 @@ export class GoogleDriveClient implements DriveApiAdapter {
       throw new Error('Bitte zuerst eine Google OAuth Client-ID in den Drive-Einstellungen eintragen.');
     }
 
-    await this.ensureGisLoaded();
-    const g = (window as unknown as { google?: GisGlobal }).google;
-    const oauth2 = g?.accounts?.oauth2;
+    // Keep requestAccessToken strictly synchronous when GIS is preloaded so mobile browsers preserve user activation.
+    let oauth2 = this.getLoadedOauth2();
+    let loadedDuringClick = false;
+    if (!oauth2) {
+      loadedDuringClick = true;
+      await this.ensureGisLoaded();
+      oauth2 = this.getLoadedOauth2();
+    }
     if (!oauth2) {
       throw new Error('Google OAuth Client nicht verfügbar.');
     }
 
-    const tokenData = await new Promise<{ accessToken: string; expiresAt: number }>((resolve, reject) => {
-      let settled = false;
-      const client = oauth2.initTokenClient({
-        client_id: effectiveClientId,
-        scope: DRIVE_SCOPE,
-        callback: (resp: GisTokenResponse) => {
-          if (settled) return;
-          settled = true;
-          if (resp.error || !resp.access_token) {
-            reject(
-              new DriveAuthError(
-                resp.error_description || resp.error || 'Google-Anmeldung fehlgeschlagen.'
-              )
-            );
-            return;
-          }
-          const expiresInSec = Number(resp.expires_in) || 3600;
-          resolve({
-            accessToken: resp.access_token,
-            expiresAt: Date.now() + Math.max(60, expiresInSec - 60) * 1000
-          });
-        },
-        error_callback: (err) => {
-          if (settled) return;
-          settled = true;
-          reject(
-            new DriveAuthError(
-              err?.type === 'popup_closed'
-                ? 'Google-Anmeldefenster wurde geschlossen.'
-                : err?.message || 'Google-Anmeldung abgebrochen.'
-            )
-          );
-        }
-      });
-
-      client.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
-    });
+    const tokenData = await this.requestTokenInteractive(
+      oauth2,
+      effectiveClientId,
+      interactive,
+      loadedDuringClick
+    );
 
     this.writeTokenSession({
       accessToken: tokenData.accessToken,
@@ -505,14 +630,28 @@ export class GoogleDriveClient implements DriveApiAdapter {
 
   private async fetchCurrentUser(): Promise<DriveUserInfo> {
     const url = 'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)';
-    const res = await this.fetchWithRetry(url);
-    const data = (await res.json()) as {
-      user?: { emailAddress?: string; displayName?: string };
-    };
-    return {
-      email: data.user?.emailAddress || 'Google-Konto',
-      displayName: data.user?.displayName || data.user?.emailAddress || 'Verbunden'
-    };
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), USER_INFO_TIMEOUT_MS) : null;
+    try {
+      const res = await this.fetchWithRetry(
+        url,
+        controller ? { signal: controller.signal } : {}
+      );
+      const data = (await res.json()) as {
+        user?: { emailAddress?: string; displayName?: string };
+      };
+      return {
+        email: data.user?.emailAddress || 'Google-Konto',
+        displayName: data.user?.displayName || data.user?.emailAddress || 'Verbunden'
+      };
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        throw new Error('Zeitüberschreitung beim Abrufen des Google-Kontos.');
+      }
+      throw err;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
   }
 
   private async queryFiles(

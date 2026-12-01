@@ -491,11 +491,11 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       {/* Mobile Backdrop */}
       <div
         onClick={onClose}
-        className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-30 lg:hidden"
+        className="fixed inset-x-0 top-[var(--app-offset-top,0px)] h-[var(--app-height,100dvh)] bg-slate-950/70 backdrop-blur-xs z-30 lg:hidden"
       />
 
       {/* IDE Project Explorer Sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-40 w-72 max-w-[86vw] lg:static lg:z-auto lg:w-64 lg:shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col min-h-0 shadow-2xl lg:shadow-none pl-[var(--sal)]">
+      <aside className="fixed top-[var(--app-offset-top,0px)] h-[var(--app-height,100dvh)] left-0 lg:static lg:top-auto lg:h-auto lg:z-auto z-40 w-72 max-w-[86vw] lg:w-64 lg:shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col min-h-0 shadow-2xl lg:shadow-none pl-[var(--sal)]">
         {/* Project Header */}
         <div className="p-3 border-b border-slate-800 space-y-2 shrink-0">
           <div className="flex items-start justify-between gap-2">

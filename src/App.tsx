@@ -52,6 +52,7 @@ import {
   SyncConflictItem,
   projectRepository
 } from './services/projectRepository';
+import { useMobileViewport } from './hooks/useMobileViewport';
 import {
   Code2,
   Box,
@@ -84,6 +85,7 @@ const DEFAULT_BLANK_SCAD =
   '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
 
 export function App() {
+  const { isKeyboardOpen } = useMobileViewport();
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('stacked');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
@@ -2125,6 +2127,8 @@ export function App() {
                 className={`relative min-h-0 min-w-0 border-slate-800 ${
                   splitOrientation === 'side-by-side'
                     ? 'w-1/2 h-full border-l'
+                    : isKeyboardOpen
+                    ? 'h-[28%] w-full border-b'
                     : 'h-[45%] w-full border-b'
                 }`}
               >
@@ -2185,7 +2189,11 @@ export function App() {
               </div>
               <div
                 className={`relative flex flex-col min-h-0 min-w-0 ${
-                  splitOrientation === 'side-by-side' ? 'w-1/2 h-full' : 'h-[55%] w-full'
+                  splitOrientation === 'side-by-side'
+                    ? 'w-1/2 h-full'
+                    : isKeyboardOpen
+                    ? 'h-[72%] w-full'
+                    : 'h-[55%] w-full'
                 }`}
               >
                 {renderActiveFileBar()}
@@ -2259,89 +2267,91 @@ export function App() {
       />
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="flex items-center justify-around bg-slate-900 border-t border-slate-800 py-1.5 px-2 shrink-0 pb-[max(0.5rem,var(--sab))]">
-        <button
-          type="button"
-          onClick={() => setViewMode('code')}
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
-            viewMode === 'code'
-              ? 'text-amber-400 font-semibold bg-amber-500/10'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Code2 className="w-4 h-4" />
-          <span className="text-[10px]">Code</span>
-        </button>
+      {!isKeyboardOpen && (
+        <nav className="flex items-center justify-around bg-slate-900 border-t border-slate-800 py-1.5 px-2 shrink-0 pb-[max(0.5rem,var(--sab))]">
+          <button
+            type="button"
+            onClick={() => setViewMode('code')}
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
+              viewMode === 'code'
+                ? 'text-amber-400 font-semibold bg-amber-500/10'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Code2 className="w-4 h-4" />
+            <span className="text-[10px]">Code</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (viewMode === 'split') {
-              setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'));
-            } else {
-              setViewMode('split');
+          <button
+            type="button"
+            onClick={() => {
+              if (viewMode === 'split') {
+                setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'));
+              } else {
+                setViewMode('split');
+              }
+            }}
+            title={
+              viewMode === 'split'
+                ? `Anordnung wechseln (aktuell: ${
+                    splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
+                  })`
+                : 'Geteilte Ansicht öffnen (nochmal tippen zum Drehen)'
             }
-          }}
-          title={
-            viewMode === 'split'
-              ? `Anordnung wechseln (aktuell: ${
-                  splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
-                })`
-              : 'Geteilte Ansicht öffnen (nochmal tippen zum Drehen)'
-          }
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
-            viewMode === 'split'
-              ? 'text-amber-400 font-semibold bg-amber-500/10'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          {splitOrientation === 'side-by-side' ? (
-            <SplitSquareHorizontal className="w-4 h-4" />
-          ) : (
-            <SplitSquareVertical className="w-4 h-4" />
-          )}
-          <span className="text-[10px]">Geteilt</span>
-        </button>
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
+              viewMode === 'split'
+                ? 'text-amber-400 font-semibold bg-amber-500/10'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {splitOrientation === 'side-by-side' ? (
+              <SplitSquareHorizontal className="w-4 h-4" />
+            ) : (
+              <SplitSquareVertical className="w-4 h-4" />
+            )}
+            <span className="text-[10px]">Geteilt</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setViewMode('3d')}
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
-            viewMode === '3d'
-              ? 'text-amber-400 font-semibold bg-amber-500/10'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Box className="w-4 h-4" />
-          <span className="text-[10px]">3D Vorschau</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('3d')}
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
+              viewMode === '3d'
+                ? 'text-amber-400 font-semibold bg-amber-500/10'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Box className="w-4 h-4" />
+            <span className="text-[10px]">3D Vorschau</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (viewMode === 'customizer') {
-              setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'));
-            } else {
-              setViewMode('customizer');
+          <button
+            type="button"
+            onClick={() => {
+              if (viewMode === 'customizer') {
+                setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'));
+              } else {
+                setViewMode('customizer');
+              }
+            }}
+            title={
+              viewMode === 'customizer'
+                ? `Anordnung wechseln (aktuell: ${
+                    splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
+                  })`
+                : 'Customizer mit 3D-Vorschau öffnen (nochmal tippen zum Drehen)'
             }
-          }}
-          title={
-            viewMode === 'customizer'
-              ? `Anordnung wechseln (aktuell: ${
-                  splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
-                })`
-              : 'Customizer mit 3D-Vorschau öffnen (nochmal tippen zum Drehen)'
-          }
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
-            viewMode === 'customizer'
-              ? 'text-amber-400 font-semibold bg-amber-500/10'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Sliders className="w-4 h-4" />
-          <span className="text-[10px]">Customizer</span>
-        </button>
-      </nav>
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
+              viewMode === 'customizer'
+                ? 'text-amber-400 font-semibold bg-amber-500/10'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sliders className="w-4 h-4" />
+            <span className="text-[10px]">Customizer</span>
+          </button>
+        </nav>
+      )}
 
       {/* Projects Hub Modal */}
       <ProjectsHubModal

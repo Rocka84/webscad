@@ -1,18 +1,35 @@
 @import "tailwindcss";
 
 @layer base {
-  /* Safe area padding for modern Android and iOS devices with notches / gesture bars */
+  /* Safe area padding and dynamic mobile viewport variables */
   :root {
     --sat: env(safe-area-inset-top, 0px);
     --sab: env(safe-area-inset-bottom, 0px);
     --sal: env(safe-area-inset-left, 0px);
     --sar: env(safe-area-inset-right, 0px);
+    --app-height: 100dvh;
+    --app-offset-top: 0px;
+  }
+
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
   }
 
   body {
-    overscroll-behavior-y: none;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  #root {
+    position: fixed;
+    left: 0;
+    right: 0;
+    top: var(--app-offset-top, 0px);
+    height: var(--app-height, 100dvh);
+    overflow: hidden;
   }
 }
 

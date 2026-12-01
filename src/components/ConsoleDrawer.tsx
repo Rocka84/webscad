@@ -26,7 +26,7 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
   );
 
   return (
-    <div className="flex flex-col h-56 bg-slate-950 border-t border-slate-800 text-xs font-mono shrink-0 select-text">
+    <div className="flex flex-col h-56 max-h-[40%] bg-slate-950 border-t border-slate-800 text-xs font-mono shrink-0 select-text">
       {/* Drawer Header */}
       <div className="flex items-center justify-between px-3 py-1.5 bg-slate-900 border-b border-slate-800 select-none">
         <div className="flex items-center gap-2 text-slate-300 font-semibold">

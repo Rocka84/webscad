@@ -56,6 +56,11 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
 
   const [isConnecting, setIsConnecting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [gisLoadState, setGisLoadState] = useState<'ready' | 'loading' | 'error'>(() =>
+    googleDriveClient.isGisLoaded() ? 'ready' : 'loading'
+  );
+  const [gisLoadError, setGisLoadError] = useState<string | null>(null);
+  const [showPopupHint, setShowPopupHint] = useState(false);
 
   // Drive Folder Browser state
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbEntry[]>([
@@ -85,6 +90,33 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
     }
   }, []);
 
+  const startGisPreload = useCallback((isCancelled?: () => boolean) => {
+    if (googleDriveClient.isGisLoaded()) {
+      setGisLoadState('ready');
+      setGisLoadError(null);
+      return;
+    }
+
+    setGisLoadState('loading');
+    setGisLoadError(null);
+    googleDriveClient
+      .preloadGis()
+      .then(() => {
+        if (!isCancelled?.()) {
+          setGisLoadState('ready');
+          setGisLoadError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!isCancelled?.()) {
+          setGisLoadState('error');
+          setGisLoadError(
+            err instanceof Error ? err.message : 'Google-Anmeldeskript konnte nicht geladen werden.'
+          );
+        }
+      });
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
     setClientIdInput(driveConfig.clientId);
@@ -96,7 +128,41 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
     }
   }, [isOpen, driveConfig.clientId, driveConfig.autoSync, driveAuth.isSignedIn]);
 
+  useEffect(() => {
+    if (!isOpen) {
+      googleDriveClient.cancelSignIn();
+      setIsConnecting(false);
+      setShowPopupHint(false);
+      return;
+    }
+    if (driveAuth.isSignedIn || !originCheck.compatible) return;
+
+    let cancelled = false;
+    startGisPreload(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, driveAuth.isSignedIn, originCheck.compatible, startGisPreload]);
+
+  useEffect(() => {
+    if (!isConnecting) {
+      setShowPopupHint(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowPopupHint(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, [isConnecting]);
+
   if (!isOpen) return null;
+
+  const handleRetryGisPreload = () => {
+    setAuthError(null);
+    startGisPreload();
+  };
+
+  const handleCancelSignIn = () => {
+    googleDriveClient.cancelSignIn();
+  };
 
   const handleSaveClientId = () => {
     const prevEffective = googleDriveClient.getEffectiveClientId();
@@ -183,8 +249,8 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-sm">
-      <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
+    <div className="fixed inset-x-0 top-[var(--app-offset-top,0px)] h-[var(--app-height,100dvh)] z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-sm">
+      <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col max-h-full overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-2 text-slate-100 font-semibold text-sm">
@@ -313,7 +379,7 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
 
           {/* Account Sign In / Status */}
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="font-semibold text-slate-200">Konto-Verbindung</div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
@@ -332,26 +398,65 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Abmelden</span>
                 </button>
+              ) : isConnecting ? (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled
+                    className="h-9 px-3 rounded-xl bg-cyan-500/40 text-slate-950 font-bold flex items-center gap-1.5 opacity-70 cursor-not-allowed"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Warte auf Google…</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelSignIn}
+                    className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium transition-colors"
+                  >
+                    Abbrechen
+                  </button>
+                </div>
+              ) : gisLoadState === 'loading' && originCheck.compatible ? (
+                <button
+                  type="button"
+                  disabled
+                  className="h-9 px-3.5 rounded-xl bg-cyan-500/40 text-slate-950 font-bold flex items-center gap-1.5 opacity-70 cursor-not-allowed"
+                >
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Lade Google…</span>
+                </button>
+              ) : gisLoadState === 'error' && originCheck.compatible ? (
+                <button
+                  type="button"
+                  onClick={handleRetryGisPreload}
+                  className="h-9 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Google neu laden</span>
+                </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  disabled={isConnecting || !hasEffectiveClientId || !originCheck.compatible}
+                  disabled={!hasEffectiveClientId || !originCheck.compatible}
                   className="h-9 px-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  {isConnecting ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <LogIn className="w-3.5 h-3.5" />
-                  )}
+                  <LogIn className="w-3.5 h-3.5" />
                   <span>Mit Google anmelden</span>
                 </button>
               )}
             </div>
 
-            {authError && (
+            {isConnecting && showPopupHint && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-relaxed">
+                Warte auf das Google-Anmeldefenster. Falls sich kein Fenster geöffnet hat, prüfe
+                blockierte Pop-ups oder offene Browser-Tabs – oder tippe auf „Abbrechen“.
+              </div>
+            )}
+
+            {(authError || gisLoadError) && (
               <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-[11px] text-red-300">
-                {authError}
+                {authError || gisLoadError}
               </div>
             )}
           </div>

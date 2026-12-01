@@ -20,7 +20,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
   const isExternalSyncRef = useRef(false);
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const containerEl = containerRef.current;
+    if (!containerEl) return;
 
     const startState = EditorState.create({
       doc: code.replace(/\r\n/g, '\n'),
@@ -50,7 +51,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
             overflow: 'auto'
           },
           '.cm-content': {
-            paddingBottom: '80px' // Space so keyboard toolbar doesn't obscure last lines
+            paddingBottom: '32px'
           }
         })
       ]
@@ -58,11 +59,30 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
 
     const view = new EditorView({
       state: startState,
-      parent: containerRef.current
+      parent: containerEl
     });
     viewRef.current = view;
 
+    let prevHeight = containerEl.getBoundingClientRect().height;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            const nextHeight =
+              entries[0]?.contentRect.height ?? containerEl.getBoundingClientRect().height;
+            if (nextHeight > 0 && prevHeight > 0 && nextHeight < prevHeight && view.hasFocus) {
+              view.dispatch({
+                effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'nearest' })
+              });
+            }
+            if (nextHeight > 0) {
+              prevHeight = nextHeight;
+            }
+          })
+        : null;
+    resizeObserver?.observe(containerEl);
+
     return () => {
+      resizeObserver?.disconnect();
       view.destroy();
     };
   }, []);
