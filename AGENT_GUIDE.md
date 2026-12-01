@@ -23,12 +23,10 @@ Dieser Leitfaden richtet sich an KI-Agenten, die an **WebSCAD** arbeiten, neue F
 
 ## 2. Häufige Erweiterungsaufgaben & How-To
 
-### A. Externe Bibliotheken (BOSL2, MCAD) hinzufügen
-Wenn der Nutzer Standard-Bibliotheken wie MCAD oder BOSL2 wünscht:
-1. Lege die `.scad`-Dateien der Bibliothek unter `public/libraries/<name>/` ab.
-2. Im Web Worker (`src/workers/openscad.worker.ts`):
-   - Schreibe die Bibliotheksdateien beim Initialisieren über `instance.FS.mkdir()` und `instance.FS.writeFile('/libraries/...', content)` in das virtuelle Emscripten-Dateisystem.
-   - Füge `-I /libraries` zu den Argumenten in `callMain()` hinzu.
+### A. Externe Bibliotheken (BOSL2, MCAD, Chamfers etc.)
+**Keine statischen Bibliotheken ins Repo einbinden!** Bibliotheken werden dynamisch über `src/services/libraryResolver.ts` (CDN/GitHub) oder per Nutzer-Import geladen, in IndexedDB (`libraryStorage`) gespeichert und im Web Worker (`src/workers/openscad.worker.ts`) rekursiv sowohl nach `/libraries/<pfad>` als auch nach `/<pfad>` gemountet (ohne `-I`-Flag, da OpenSCAD WASM `-I` ablehnt).
+
+> Hinweis: Die verbindlichen Projekt-Invarianten stehen zusätzlich in `AGENTS.md` (wird von Antigravity automatisch geladen).
 
 ### B. Zusätzliche Export-Formate (DXF, SVG, PNG)
 OpenSCAD WASM unterstützt viele Ausgabeformate:
