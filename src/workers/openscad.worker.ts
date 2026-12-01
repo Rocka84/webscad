@@ -91,8 +91,12 @@ async function ensureInitialized(): Promise<void> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
+    const rawBase = import.meta.env.BASE_URL || '/';
+    const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+
     // 1. Fetch and compile WASM binary (once)
-    const wasmRes = await fetch('/openscad/openscad.wasm');
+    const wasmUrl = new URL(`${basePath}openscad/openscad.wasm`, self.location.origin).href;
+    const wasmRes = await fetch(wasmUrl);
     try {
       compiledModule = await WebAssembly.compileStreaming(wasmRes);
     } catch {
@@ -101,8 +105,7 @@ async function ensureInitialized(): Promise<void> {
     }
 
     // 2. Load Emscripten factory function
-    // @ts-ignore
-    const importUrl = '/openscad/openscad.js';
+    const importUrl = new URL(`${basePath}openscad/openscad.js`, self.location.origin).href;
     const mod = await import(/* @vite-ignore */ importUrl);
     factoryFn = mod.default || mod;
 

@@ -113,6 +113,16 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
       });
       onConfigUpdated(updated);
       await googleDriveClient.signIn(true);
+      if (!updated.rootFolderId) {
+        try {
+          const existing = await googleDriveClient.findFolderByName('root', 'WebSCAD');
+          if (existing) {
+            handleSelectRootFolder({ id: existing.id, name: existing.name });
+          }
+        } catch {
+          // Non-fatal: user can pick or create root folder manually below
+        }
+      }
       const nextAuth = googleDriveClient.getAuthState();
       await onAuthChanged(nextAuth);
       setBreadcrumbs([{ id: 'root', name: 'Meine Ablage' }]);
