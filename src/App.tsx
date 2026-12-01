@@ -23,6 +23,7 @@ import {
   Code2,
   Box,
   SplitSquareVertical,
+  SplitSquareHorizontal,
   Sliders,
   UploadCloud,
   AlertCircle,
@@ -35,6 +36,7 @@ import {
 } from 'lucide-react';
 
 type ViewMode = 'split' | 'code' | '3d' | 'customizer';
+type SplitOrientation = 'stacked' | 'side-by-side';
 
 interface QueuedRender {
   code: string;
@@ -46,6 +48,7 @@ interface QueuedRender {
 
 export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('stacked');
   const [projectName, setProjectName] = useState('MeineBox');
   const [code, setCode] = useState(TEMPLATES[0].code);
   const [activeFilePath, setActiveFilePath] = useState<string>('');
@@ -129,6 +132,11 @@ export function App() {
         const savedProfile = localStorage.getItem('webscad_current_profile');
         const savedFilePath = localStorage.getItem('webscad_current_filepath');
         const savedParamValuesRaw = localStorage.getItem('webscad_current_param_values');
+        const savedSplitOrientation = localStorage.getItem('webscad_split_orientation');
+
+        if (savedSplitOrientation === 'stacked' || savedSplitOrientation === 'side-by-side') {
+          setSplitOrientation(savedSplitOrientation);
+        }
 
         let savedParamValues: Record<string, string> | null = null;
         if (savedParamValuesRaw) {
@@ -225,13 +233,23 @@ export function App() {
       localStorage.setItem('webscad_current_presets', JSON.stringify(parameterSets));
       localStorage.setItem('webscad_current_profile', activeProfile);
       localStorage.setItem('webscad_current_param_values', JSON.stringify(activeParamValues));
+      localStorage.setItem('webscad_split_orientation', splitOrientation);
       if (activeFilePath) {
         localStorage.setItem('webscad_current_filepath', activeFilePath);
       } else {
         localStorage.removeItem('webscad_current_filepath');
       }
     } catch {}
-  }, [isStorageReady, code, projectName, parameterSets, activeProfile, activeParamValues, activeFilePath]);
+  }, [
+    isStorageReady,
+    code,
+    projectName,
+    parameterSets,
+    activeProfile,
+    activeParamValues,
+    activeFilePath,
+    splitOrientation
+  ]);
 
   // WASM ready listener
   useEffect(() => {
@@ -927,11 +945,63 @@ export function App() {
       <main className="flex-1 flex flex-col min-h-0 relative overflow-hidden">
         {/* Split View */}
         {viewMode === 'split' && (
-          <div className="flex flex-col h-full w-full">
-            <div className="h-[45%] w-full relative border-b border-slate-800">
+          <div
+            className={`flex h-full w-full ${
+              splitOrientation === 'side-by-side' ? 'flex-row-reverse' : 'flex-col'
+            }`}
+          >
+            <div
+              className={`relative min-h-0 min-w-0 border-slate-800 ${
+                splitOrientation === 'side-by-side'
+                  ? 'w-1/2 h-full border-l'
+                  : 'h-[45%] w-full border-b'
+              }`}
+            >
               <Viewport3D stlBuffer={stlBuffer} isRendering={isRendering} />
+
+              {/* Split Orientation Toggle (Übereinander / Nebeneinander) */}
+              {!isRendering && (
+                <div
+                  role="group"
+                  aria-label="Anordnung im geteilten Modus"
+                  className="absolute top-3 left-3 z-10 flex items-center gap-1 bg-slate-900/85 backdrop-blur-md p-1 rounded-xl border border-slate-700/70 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={splitOrientation === 'stacked'}
+                    onClick={() => setSplitOrientation('stacked')}
+                    title="Übereinander (3D oben, Code unten)"
+                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
+                      splitOrientation === 'stacked'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'text-slate-400 hover:text-slate-200 border-transparent'
+                    }`}
+                  >
+                    <SplitSquareVertical className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Übereinander</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={splitOrientation === 'side-by-side'}
+                    onClick={() => setSplitOrientation('side-by-side')}
+                    title="Nebeneinander (Code links, 3D rechts)"
+                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
+                      splitOrientation === 'side-by-side'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'text-slate-400 hover:text-slate-200 border-transparent'
+                    }`}
+                  >
+                    <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Nebeneinander</span>
+                  </button>
+                </div>
+              )}
             </div>
-            <div className="h-[55%] w-full relative flex flex-col min-h-0">
+            <div
+              className={`relative flex flex-col min-h-0 min-w-0 ${
+                splitOrientation === 'side-by-side' ? 'w-1/2 h-full' : 'h-[55%] w-full'
+              }`}
+            >
               {renderActiveFileBar()}
               <div className="flex-1 min-h-0 relative">
                 <CodeEditor code={code} onChange={handleCodeChange} />
@@ -1013,14 +1083,31 @@ export function App() {
         </button>
 
         <button
-          onClick={() => setViewMode('split')}
+          onClick={() => {
+            if (viewMode === 'split') {
+              setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'));
+            } else {
+              setViewMode('split');
+            }
+          }}
+          title={
+            viewMode === 'split'
+              ? `Anordnung wechseln (aktuell: ${
+                  splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
+                })`
+              : 'Geteilte Ansicht öffnen (nochmal tippen zum Drehen)'
+          }
           className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
             viewMode === 'split'
               ? 'text-amber-400 font-semibold bg-amber-500/10'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <SplitSquareVertical className="w-4 h-4" />
+          {splitOrientation === 'side-by-side' ? (
+            <SplitSquareHorizontal className="w-4 h-4" />
+          ) : (
+            <SplitSquareVertical className="w-4 h-4" />
+          )}
           <span className="text-[10px]">Geteilt</span>
         </button>
 
