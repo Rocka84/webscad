@@ -31,7 +31,6 @@ import {
   X,
   Loader2,
   BookmarkCheck,
-  ChevronDown,
   FileCode
 } from 'lucide-react';
 
@@ -799,23 +798,17 @@ export function App() {
   const projectFileCount = Object.keys(projectFiles).length;
   const renderActiveFileBar = () =>
     projectFileCount > 0 ? (
-      <div className="h-7 bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between text-xs text-slate-300 shrink-0 select-none">
-        <div className="flex items-center gap-1.5 min-w-0 font-mono text-[11px]">
-          <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="truncate text-slate-200 font-medium">
-            {activeFilePath || `${projectName}.scad`}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setIsProjectFilesOpen(true)}
-          className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 bg-cyan-500/10 hover:bg-cyan-500/20 px-2 py-0.5 rounded transition-colors"
-        >
-          <span>Datei wechseln</span>
-          <span className="text-[10px] text-slate-400">({projectFileCount})</span>
-          <ChevronDown className="w-3 h-3" />
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={() => setIsProjectFilesOpen(true)}
+        title="Projekt-Dateien öffnen"
+        className="w-full h-7 bg-slate-900 hover:bg-slate-800/80 border-b border-slate-800 px-3 flex items-center gap-1.5 text-xs text-slate-300 shrink-0 select-none text-left transition-colors"
+      >
+        <FileCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+        <span className="truncate font-mono text-[11px] text-slate-200 font-medium">
+          {activeFilePath || `${projectName}.scad`}
+        </span>
+      </button>
     ) : null;
 
   return (

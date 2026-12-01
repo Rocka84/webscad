@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Share2, Download, FolderOpen, Terminal, Upload, BookOpen } from 'lucide-react';
+import { Play, Share2, Download, FolderOpen, Terminal, Upload, BookOpen, FolderTree } from 'lucide-react';
 
 interface HeaderProps {
   projectName: string;
@@ -50,25 +50,25 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="flex items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 shrink-0 select-none">
       {/* Brand & Project Name */}
-      <div className="flex items-center gap-2">
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-amber-700 flex items-center justify-center text-slate-950 font-bold shadow-md shadow-amber-500/20">
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-amber-700 flex items-center justify-center text-slate-950 font-bold shadow-md shadow-amber-500/20 shrink-0">
           <span className="font-mono text-xs font-black tracking-tight">WS</span>
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col min-w-0">
           <input
             type="text"
             value={projectName}
             onChange={(e) => onProjectNameChange(e.target.value)}
-            className="bg-transparent text-sm font-semibold text-slate-100 hover:bg-slate-800/60 focus:bg-slate-800 focus:outline-none rounded px-1.5 py-0.5 border border-transparent focus:border-slate-700 max-w-[120px] sm:max-w-[180px] truncate"
+            className="bg-transparent text-sm font-semibold text-slate-100 hover:bg-slate-800/60 focus:bg-slate-800 focus:outline-none rounded px-1.5 py-0.5 border border-transparent focus:border-slate-700 max-w-[95px] sm:max-w-[180px] truncate"
           />
           <div className="flex items-center gap-1.5 px-1.5">
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 isWasmReady ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
               }`}
             />
-            <span className="text-[10px] text-slate-400 font-mono">
+            <span className="text-[10px] text-slate-400 font-mono truncate">
               {isRendering
                 ? 'Rendern...'
                 : durationMs !== undefined
@@ -77,23 +77,27 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'WASM Bereit'
                 : 'Laden...'}
             </span>
-            {projectFilesCount !== undefined && projectFilesCount > 0 && (
-              <button
-                type="button"
-                onClick={onOpenProjectFiles}
-                title="Projektdateien durchsuchen und Datei wechseln"
-                className="text-[10px] text-cyan-300 hover:text-cyan-100 bg-cyan-500/20 hover:bg-cyan-500/30 px-1.5 py-0.5 rounded border border-cyan-500/30 font-mono font-medium flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
-              >
-                <span>📁 {projectFilesCount}</span>
-                <span className="text-[9px] text-cyan-400/80">Dateien ▾</span>
-              </button>
-            )}
           </div>
         </div>
       </div>
 
       {/* Primary Actions */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 shrink-0">
+        {projectFilesCount !== undefined && projectFilesCount > 0 && (
+          <button
+            type="button"
+            onClick={onOpenProjectFiles}
+            title={`Datei wechseln (${projectFilesCount} Projektdateien)`}
+            className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 active:scale-95 transition-all text-xs font-semibold shrink-0"
+          >
+            <FolderTree className="w-4 h-4 shrink-0" />
+            <span className="hidden md:inline">Datei wechseln</span>
+            <span className="text-[11px] font-mono bg-cyan-500/20 px-1.5 rounded-md text-cyan-200">
+              {projectFilesCount}
+            </span>
+          </button>
+        )}
+
         {/* Open Menu (File / ZIP / Folder / Google Drive) */}
         <div className="relative">
           <button
