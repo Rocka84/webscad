@@ -311,6 +311,7 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           onClick={onRender}
           disabled={isRendering || !isWasmReady}
+          title="Rendern (F6)"
           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
             isRendering || !isWasmReady
               ? 'bg-slate-800 text-slate-500 cursor-not-allowed'

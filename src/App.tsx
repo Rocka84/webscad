@@ -903,17 +903,23 @@ export function App() {
     e.target.value = '';
   };
 
-  // Keyboard shortcut (Ctrl+O)
+  // Keyboard shortcuts (Ctrl+O to open, F6 to render like OpenSCAD)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'o') {
         e.preventDefault();
         fileInputRef.current?.click();
+      } else if (e.key === 'F6') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isWasmReady && !e.repeat) {
+          handleRender();
+        }
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [handleRender, isWasmReady]);
 
   // Export File Helper
   const downloadBlob = (blob: Blob, filename: string) => {
