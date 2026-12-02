@@ -487,9 +487,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     setShowGrid((prev) => !prev);
   };
 
-  const hasHighlight = Boolean(highlightStl && highlightStl.byteLength > 0);
-  const hasBackground = Boolean(backgroundStl && backgroundStl.byteLength > 0);
-
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950">
       {/* 3D WebGL Canvas */}
@@ -577,24 +574,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           SEITE
         </button>
       </div>
-
-      {/* Active Debug Modifiers Legend (Bottom Right) */}
-      {(hasHighlight || hasBackground) && (
-        <div className="absolute bottom-3 right-3 flex items-center gap-2.5 bg-slate-900/85 backdrop-blur-md px-2.5 py-1.5 rounded-xl border border-slate-800 shadow-lg z-10 text-[10px] font-mono">
-          {hasHighlight && (
-            <span className="inline-flex items-center gap-1 text-rose-300">
-              <span className="w-2 h-2 rounded-full bg-[#ff3366]" />
-              <span># Highlight</span>
-            </span>
-          )}
-          {hasBackground && (
-            <span className="inline-flex items-center gap-1 text-slate-300">
-              <span className="w-2 h-2 rounded-full bg-slate-400" />
-              <span>% Hintergrund</span>
-            </span>
-          )}
-        </div>
-      )}
     </div>
   );
 };

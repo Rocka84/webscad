@@ -1,27 +1,85 @@
 import React, { useEffect, useRef } from 'react';
-import { EditorState } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine } from '@codemirror/view';
+import { EditorState, Prec } from '@codemirror/state';
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLineGutter,
+  highlightActiveLine,
+  tooltips
+} from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from '@codemirror/commands';
 import { bracketMatching, foldGutter, indentOnInput } from '@codemirror/language';
+import {
+  autocompletion,
+  acceptCompletion,
+  completionKeymap,
+  closeBrackets,
+  closeBracketsKeymap,
+  startCompletion
+} from '@codemirror/autocomplete';
 import { cpp } from '@codemirror/lang-cpp';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { MobileKeyboardToolbar } from './MobileKeyboardToolbar';
+import { ProjectFileContent } from '../services/projectUtils';
+import {
+  OpenScadWorkspaceContext,
+  createOpenScadCompletionSource,
+  createOpenScadHoverTooltipExtension,
+  createOpenScadSignatureTooltipExtension
+} from '../services/openscadCompletions';
 
 interface CodeEditorProps {
   code: string;
   onChange: (value: string) => void;
+  activeFilePath?: string;
+  projectFiles?: Record<string, ProjectFileContent>;
+  installedLibraries?: Record<string, string>;
 }
 
-export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
+function getVisualViewportTooltipSpace(): { left: number; top: number; right: number; bottom: number } {
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  if (vv) {
+    return {
+      left: vv.offsetLeft,
+      top: vv.offsetTop,
+      right: vv.offsetLeft + vv.width,
+      bottom: vv.offsetTop + vv.height
+    };
+  }
+  return {
+    left: 0,
+    top: 0,
+    right: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    bottom: typeof window !== 'undefined' ? window.innerHeight : 768
+  };
+}
+
+export const CodeEditor: React.FC<CodeEditorProps> = ({
+  code,
+  onChange,
+  activeFilePath,
+  projectFiles,
+  installedLibraries
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const workspaceContextRef = useRef<OpenScadWorkspaceContext>({
+    activeFilePath,
+    projectFiles,
+    installedLibraries
+  });
+  workspaceContextRef.current = { activeFilePath, projectFiles, installedLibraries };
   const isExternalSyncRef = useRef(false);
 
   useEffect(() => {
     const containerEl = containerRef.current;
     if (!containerEl) return;
+
+    const getContext = () => workspaceContextRef.current;
+    const completionSource = createOpenScadCompletionSource(getContext);
 
     const startState = EditorState.create({
       doc: code.replace(/\r\n/g, '\n'),
@@ -31,18 +89,41 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
         highlightActiveLine(),
         history(),
         bracketMatching(),
+        closeBrackets(),
         indentOnInput(),
         foldGutter(),
         cpp(), // OpenSCAD uses C-like syntax
         oneDark,
-        keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+        tooltips({
+          position: 'fixed',
+          tooltipSpace: getVisualViewportTooltipSpace
+        }),
+        autocompletion({
+          override: [completionSource],
+          activateOnTyping: true,
+          activateOnTypingDelay: 80,
+          maxRenderedOptions: 40,
+          closeOnBlur: true,
+          icons: true,
+          tooltipClass: () => 'cm-scad-autocomplete'
+        }),
+        createOpenScadSignatureTooltipExtension(getContext),
+        createOpenScadHoverTooltipExtension(getContext),
+        Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }])),
+        keymap.of([
+          ...closeBracketsKeymap,
+          ...completionKeymap,
+          ...defaultKeymap,
+          ...historyKeymap,
+          indentWithTab
+        ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !isExternalSyncRef.current) {
             onChangeRef.current(update.state.doc.toString());
           }
         }),
         EditorView.theme({
-          '&': {
+          '&.cm-editor': {
             height: '100%',
             fontSize: '14px',
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
@@ -131,6 +212,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
     handleInsert('  ');
   };
 
+  const handleTriggerAutocomplete = () => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.focus();
+    startCompletion(view);
+  };
+
   return (
     <div className="flex flex-col h-full bg-[#282c34] overflow-hidden">
       <div ref={containerRef} className="flex-1 overflow-hidden" />
@@ -139,6 +227,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ code, onChange }) => {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onTab={handleTab}
+        onTriggerAutocomplete={handleTriggerAutocomplete}
       />
     </div>
   );

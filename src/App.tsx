@@ -2199,7 +2199,13 @@ export function App() {
                 {renderActiveFileBar()}
                 <div className="flex-1 min-h-0 relative">
                   {viewMode === 'split' ? (
-                    <CodeEditor code={code} onChange={handleCodeChange} />
+                    <CodeEditor
+                      code={code}
+                      onChange={handleCodeChange}
+                      activeFilePath={activeFilePath}
+                      projectFiles={projectFiles}
+                      installedLibraries={installedLibraries}
+                    />
                   ) : (
                     <Customizer
                       paramDefs={paramDefs}
@@ -2232,7 +2238,13 @@ export function App() {
             <div className="h-full w-full flex flex-col min-h-0">
               {renderActiveFileBar()}
               <div className="flex-1 min-h-0 relative">
-                <CodeEditor code={code} onChange={handleCodeChange} />
+                <CodeEditor
+                  code={code}
+                  onChange={handleCodeChange}
+                  activeFilePath={activeFilePath}
+                  projectFiles={projectFiles}
+                  installedLibraries={installedLibraries}
+                />
               </div>
             </div>
           )}

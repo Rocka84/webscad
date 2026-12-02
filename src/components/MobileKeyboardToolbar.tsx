@@ -1,18 +1,20 @@
 import React from 'react';
-import { Undo, Redo, CornerDownLeft, ArrowRight } from 'lucide-react';
+import { Undo, Redo, ArrowRight, Sparkles } from 'lucide-react';
 
 interface MobileKeyboardToolbarProps {
   onInsert: (snippet: string) => void;
   onUndo: () => void;
   onRedo: () => void;
   onTab: () => void;
+  onTriggerAutocomplete?: () => void;
 }
 
 export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
   onInsert,
   onUndo,
   onRedo,
-  onTab
+  onTab,
+  onTriggerAutocomplete
 }) => {
   const quickKeys = [
     { label: '{ }', insert: '{\n  \n}' },
@@ -70,6 +72,22 @@ export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
         <ArrowRight className="w-3 h-3" />
         <span>Tab</span>
       </button>
+
+      {/* Autocomplete trigger */}
+      {onTriggerAutocomplete && (
+        <button
+          type="button"
+          title="Vorschläge / Autovervollständigung anzeigen"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            onTriggerAutocomplete();
+          }}
+          className="px-2.5 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/35 rounded text-xs flex items-center gap-1 shrink-0 active:bg-cyan-500/30"
+        >
+          <Sparkles className="w-3 h-3" />
+          <span>Vorschläge</span>
+        </button>
+      )}
 
       <div className="w-[1px] h-4 bg-slate-700 mx-1 shrink-0" />
 
