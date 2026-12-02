@@ -53,6 +53,7 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
   const [copiedTailscale, setCopiedTailscale] = useState(false);
 
   const hasEffectiveClientId = Boolean(clientIdInput.trim() || hasEnvDefaultClientId);
+  const hasKnownAccount = Boolean(!driveAuth.isSignedIn && driveConfig.lastUserEmail);
 
   const [isConnecting, setIsConnecting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -177,7 +178,7 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
     }
   };
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (forceAccountPicker = false) => {
     setAuthError(null);
     setIsConnecting(true);
     try {
@@ -187,17 +188,20 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
       });
       onConfigUpdated(updated);
       setClientIdInput(updated.clientId);
-      await googleDriveClient.signIn(true);
-      if (!updated.rootFolderId) {
+      await googleDriveClient.signIn({ interactive: true, forceAccountPicker });
+      let latestConfig = googleDriveClient.getConfig();
+      if (!latestConfig.rootFolderId) {
         try {
           const existing = await googleDriveClient.findFolderByName('root', 'WebSCAD');
           if (existing) {
             handleSelectRootFolder({ id: existing.id, name: existing.name });
+            latestConfig = googleDriveClient.getConfig();
           }
         } catch {
           // Non-fatal: user can pick or create root folder manually below
         }
       }
+      onConfigUpdated(latestConfig);
       const nextAuth = googleDriveClient.getAuthState();
       await onAuthChanged(nextAuth);
       setBreadcrumbs([{ id: 'root', name: 'Meine Ablage' }]);
@@ -211,6 +215,7 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
 
   const handleSignOut = async () => {
     googleDriveClient.signOut();
+    onConfigUpdated(googleDriveClient.getConfig());
     setFolders([]);
     await onAuthChanged(googleDriveClient.getAuthState());
   };
@@ -385,6 +390,8 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   {driveAuth.isSignedIn
                     ? `${driveAuth.user?.displayName || 'Verbunden'} (${driveAuth.user?.email || ''})`
+                    : hasKnownAccount
+                    ? `Sitzung abgelaufen (${driveConfig.lastUserEmail})`
                     : 'Nicht angemeldet'}
                 </div>
               </div>
@@ -434,10 +441,30 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Google neu laden</span>
                 </button>
+              ) : hasKnownAccount ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSignIn(false)}
+                    disabled={!hasEffectiveClientId || !originCheck.compatible}
+                    className="h-9 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Schnell verbinden</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSignIn(true)}
+                    disabled={!hasEffectiveClientId || !originCheck.compatible}
+                    className="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    Anderes Konto
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
-                  onClick={handleSignIn}
+                  onClick={() => handleSignIn(false)}
                   disabled={!hasEffectiveClientId || !originCheck.compatible}
                   className="h-9 px-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >

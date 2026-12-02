@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EditorState, Prec } from '@codemirror/state';
 import {
   EditorView,
@@ -18,9 +18,24 @@ import {
   closeBracketsKeymap,
   startCompletion
 } from '@codemirror/autocomplete';
+import {
+  search,
+  getSearchQuery,
+  setSearchQuery,
+  searchPanelOpen,
+  openSearchPanel,
+  closeSearchPanel,
+  findNext,
+  findPrevious,
+  replaceNext,
+  replaceAll,
+  highlightSelectionMatches,
+  selectNextOccurrence
+} from '@codemirror/search';
 import { cpp } from '@codemirror/lang-cpp';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { MobileKeyboardToolbar } from './MobileKeyboardToolbar';
+import { EditorSearchBar } from './EditorSearchBar';
 import { ProjectFileContent } from '../services/projectUtils';
 import {
   OpenScadWorkspaceContext,
@@ -28,6 +43,15 @@ import {
   createOpenScadHoverTooltipExtension,
   createOpenScadSignatureTooltipExtension
 } from '../services/openscadCompletions';
+import {
+  EMPTY_SEARCH_STATS,
+  INITIAL_SEARCH_OPTIONS,
+  SearchMatchStats,
+  SearchOptionsState,
+  computeSearchMatchStats,
+  createEditorSearchQuery,
+  findNearestMatchRange
+} from '../services/editorSearchUtils';
 
 interface CodeEditorProps {
   code: string;
@@ -74,6 +98,75 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   workspaceContextRef.current = { activeFilePath, projectFiles, installedLibraries };
   const isExternalSyncRef = useRef(false);
 
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [showReplace, setShowReplace] = useState(false);
+  const [searchOptions, setSearchOptions] = useState<SearchOptionsState>(INITIAL_SEARCH_OPTIONS);
+  const [searchStats, setSearchStats] = useState<SearchMatchStats>(EMPTY_SEARCH_STATS);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const isSearchOpenRef = useRef(isSearchOpen);
+  isSearchOpenRef.current = isSearchOpen;
+  const searchOptionsRef = useRef(searchOptions);
+  searchOptionsRef.current = searchOptions;
+
+  const syncViewSearchQuery = (view: EditorView, opts: SearchOptionsState) => {
+    if (!searchPanelOpen(view.state)) {
+      openSearchPanel(view);
+    }
+    const query = createEditorSearchQuery(opts);
+    if (!getSearchQuery(view.state).eq(query)) {
+      view.dispatch({ effects: setSearchQuery.of(query) });
+    }
+    return query;
+  };
+
+  const openSearchUi = (withReplace: boolean) => {
+    const view = viewRef.current;
+    if (!view) return;
+
+    const sel = view.state.selection.main;
+    let nextOpts = searchOptionsRef.current;
+    if (!sel.empty) {
+      const selectedText = view.state.doc.sliceString(sel.from, sel.to);
+      if (selectedText.length > 0 && selectedText.length <= 120 && !/[\r\n]/.test(selectedText)) {
+        nextOpts = { ...nextOpts, search: selectedText };
+      }
+    }
+
+    searchOptionsRef.current = nextOpts;
+    isSearchOpenRef.current = true;
+    setSearchOptions(nextOpts);
+    setIsSearchOpen(true);
+    if (withReplace) {
+      setShowReplace(true);
+    }
+
+    const query = syncViewSearchQuery(view, nextOpts);
+    setSearchStats(computeSearchMatchStats(view.state, query));
+
+    const targetRef = withReplace && nextOpts.search ? replaceInputRef : searchInputRef;
+    requestAnimationFrame(() => {
+      targetRef.current?.focus();
+      targetRef.current?.select();
+    });
+  };
+
+  const closeSearchUi = () => {
+    const view = viewRef.current;
+    isSearchOpenRef.current = false;
+    setIsSearchOpen(false);
+    if (view) {
+      closeSearchPanel(view);
+      view.focus();
+    }
+  };
+
+  const openSearchUiRef = useRef(openSearchUi);
+  openSearchUiRef.current = openSearchUi;
+  const closeSearchUiRef = useRef(closeSearchUi);
+  closeSearchUiRef.current = closeSearchUi;
+
   useEffect(() => {
     const containerEl = containerRef.current;
     if (!containerEl) return;
@@ -94,6 +187,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         foldGutter(),
         cpp(), // OpenSCAD uses C-like syntax
         oneDark,
+        search({
+          createPanel: () => {
+            const dom = document.createElement('div');
+            dom.style.display = 'none';
+            return { dom };
+          }
+        }),
+        highlightSelectionMatches(),
         tooltips({
           position: 'fixed',
           tooltipSpace: getVisualViewportTooltipSpace
@@ -111,6 +212,41 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         createOpenScadHoverTooltipExtension(getContext),
         Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }])),
         keymap.of([
+          {
+            key: 'Mod-f',
+            run: () => {
+              openSearchUiRef.current(false);
+              return true;
+            },
+            preventDefault: true
+          },
+          {
+            key: 'Mod-h',
+            run: () => {
+              openSearchUiRef.current(true);
+              return true;
+            },
+            preventDefault: true
+          },
+          {
+            mac: 'Mod-Alt-f',
+            run: () => {
+              openSearchUiRef.current(true);
+              return true;
+            },
+            preventDefault: true
+          },
+          { key: 'F3', run: findNext, shift: findPrevious, preventDefault: true },
+          { key: 'Mod-g', run: findNext, shift: findPrevious, preventDefault: true },
+          { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
+          {
+            key: 'Escape',
+            run: () => {
+              if (!isSearchOpenRef.current) return false;
+              closeSearchUiRef.current();
+              return true;
+            }
+          },
           ...closeBracketsKeymap,
           ...completionKeymap,
           ...defaultKeymap,
@@ -120,6 +256,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !isExternalSyncRef.current) {
             onChangeRef.current(update.state.doc.toString());
+          }
+          if (isSearchOpenRef.current && (update.docChanged || update.selectionSet)) {
+            const query = createEditorSearchQuery(searchOptionsRef.current);
+            setSearchStats(computeSearchMatchStats(update.state, query));
           }
         }),
         EditorView.theme({
@@ -219,8 +359,61 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     startCompletion(view);
   };
 
+  const handleSearchOptionsChange = (nextOpts: SearchOptionsState) => {
+    const prevOpts = searchOptionsRef.current;
+    searchOptionsRef.current = nextOpts;
+    setSearchOptions(nextOpts);
+
+    const view = viewRef.current;
+    if (!view) return;
+
+    const query = syncViewSearchQuery(view, nextOpts);
+    const searchCriteriaChanged =
+      nextOpts.search !== prevOpts.search ||
+      nextOpts.caseSensitive !== prevOpts.caseSensitive ||
+      nextOpts.wholeWord !== prevOpts.wholeWord ||
+      nextOpts.regexp !== prevOpts.regexp;
+
+    if (searchCriteriaChanged && nextOpts.search && query.valid) {
+      const sel = view.state.selection.main;
+      const nearest = findNearestMatchRange(view.state, query, sel.from);
+      if (nearest && (nearest.from !== sel.from || nearest.to !== sel.to)) {
+        view.dispatch({
+          selection: { anchor: nearest.from, head: nearest.to },
+          effects: EditorView.scrollIntoView(nearest.from, { y: 'center' }),
+          userEvent: 'select.search'
+        });
+      }
+    }
+
+    setSearchStats(computeSearchMatchStats(view.state, query));
+  };
+
+  const runSearchCommand = (cmd: (v: EditorView) => boolean) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const query = syncViewSearchQuery(view, searchOptionsRef.current);
+    cmd(view);
+    setSearchStats(computeSearchMatchStats(view.state, query));
+  };
+
   return (
     <div className="flex flex-col h-full bg-[#282c34] overflow-hidden">
+      <EditorSearchBar
+        isOpen={isSearchOpen}
+        showReplace={showReplace}
+        options={searchOptions}
+        stats={searchStats}
+        searchInputRef={searchInputRef}
+        replaceInputRef={replaceInputRef}
+        onOptionsChange={handleSearchOptionsChange}
+        onToggleReplace={() => setShowReplace((prev) => !prev)}
+        onFindNext={() => runSearchCommand(findNext)}
+        onFindPrev={() => runSearchCommand(findPrevious)}
+        onReplaceNext={() => runSearchCommand(replaceNext)}
+        onReplaceAll={() => runSearchCommand(replaceAll)}
+        onClose={closeSearchUi}
+      />
       <div ref={containerRef} className="flex-1 overflow-hidden" />
       <MobileKeyboardToolbar
         onInsert={handleInsert}
@@ -228,6 +421,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         onRedo={handleRedo}
         onTab={handleTab}
         onTriggerAutocomplete={handleTriggerAutocomplete}
+        onOpenSearch={() => openSearchUi(false)}
       />
     </div>
   );

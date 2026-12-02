@@ -43,6 +43,7 @@ import {
   DriveAuthError,
   DriveAuthState,
   GoogleDriveConfig,
+  checkOAuthOriginCompatibility,
   googleDriveClient
 } from './services/googleDrive';
 import {
@@ -141,6 +142,7 @@ export function App() {
   const [loadingProjectId, setLoadingProjectId] = useState<string | null>(null);
   const [hubTransferMessage, setHubTransferMessage] = useState<string | null>(null);
   const [driveAuthExpiredNotice, setDriveAuthExpiredNotice] = useState(false);
+  const [isQuickReconnecting, setIsQuickReconnecting] = useState(false);
   const [syncConflicts, setSyncConflicts] = useState<{
     projectId: string;
     projectName: string;
@@ -523,6 +525,101 @@ export function App() {
     ]
   );
 
+  // Silently preload GIS when Drive was previously connected so 1-click reconnect stays synchronous
+  useEffect(() => {
+    const shouldPreload =
+      !driveAuth.isSignedIn &&
+      Boolean(driveConfig.rootFolderId || driveConfig.lastUserEmail || driveAuthExpiredNotice) &&
+      checkOAuthOriginCompatibility().compatible &&
+      (typeof navigator === 'undefined' || navigator.onLine);
+    if (shouldPreload && !googleDriveClient.isGisLoaded()) {
+      googleDriveClient.preloadGis().catch(() => {});
+    }
+  }, [driveAuth.isSignedIn, driveConfig.rootFolderId, driveConfig.lastUserEmail, driveAuthExpiredNotice]);
+
+  // Keep Google Drive auth & config synchronized across tabs and window focus
+  useEffect(() => {
+    const syncAuthFromBrowser = () => {
+      const nextAuth = googleDriveClient.getAuthState();
+      setDriveAuth((prev) => {
+        if (
+          prev.isSignedIn === nextAuth.isSignedIn &&
+          prev.expiresAt === nextAuth.expiresAt &&
+          prev.user?.email === nextAuth.user?.email
+        ) {
+          return prev;
+        }
+        return nextAuth;
+      });
+      if (nextAuth.isSignedIn) {
+        setDriveAuthExpiredNotice(false);
+      } else if (
+        activeProjectMeta?.storageType === 'gdrive' &&
+        (driveConfig.lastUserEmail || driveConfig.rootFolderId)
+      ) {
+        setDriveAuthExpiredNotice(true);
+      }
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'webscad_gdrive_config' || e.key === null) {
+        setDriveConfig(googleDriveClient.getConfig());
+      }
+      if (e.key === 'webscad_gdrive_token' || e.key === 'webscad_gdrive_config' || e.key === null) {
+        syncAuthFromBrowser();
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncAuthFromBrowser();
+      }
+    };
+
+    window.addEventListener('focus', syncAuthFromBrowser);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', syncAuthFromBrowser);
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeProjectMeta?.storageType, driveConfig.lastUserEmail, driveConfig.rootFolderId]);
+
+  const handleQuickReconnectDrive = () => {
+    const cfg = googleDriveClient.getConfig();
+    if (
+      !googleDriveClient.getEffectiveClientId(cfg) ||
+      !checkOAuthOriginCompatibility().compatible ||
+      !googleDriveClient.isGisLoaded()
+    ) {
+      setIsDriveSettingsOpen(true);
+      return;
+    }
+
+    setIsQuickReconnecting(true);
+    // Start synchronously inside tap gesture so mobile browsers allow the OAuth popup
+    googleDriveClient
+      .signIn({ interactive: true, forceAccountPicker: false })
+      .then(async () => {
+        setDriveConfig(googleDriveClient.getConfig());
+        setDriveAuth(googleDriveClient.getAuthState());
+        setDriveAuthExpiredNotice(false);
+        await refreshProjectsList(true);
+        if (activeProjectMeta?.storageType === 'gdrive' && activeProjectIdRef.current) {
+          await handleSyncProject(activeProjectIdRef.current, { silent: true });
+        }
+        showToast('Google Drive wieder verbunden');
+      })
+      .catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : 'Wiederverbinden fehlgeschlagen.');
+        setIsDriveSettingsOpen(true);
+      })
+      .finally(() => {
+        setIsQuickReconnecting(false);
+      });
+  };
+
   // Schedule debounced auto-sync for Google Drive projects
   const scheduleAutoSync = useCallback(
     (projectId: string) => {
@@ -690,6 +787,8 @@ export function App() {
                 })
                 .catch(() => {});
             }
+          } else if (loaded.meta.storageType === 'gdrive' && !googleDriveClient.isSignedIn()) {
+            setDriveAuthExpiredNotice(true);
           }
         }
       } catch (e) {
@@ -2008,10 +2107,12 @@ export function App() {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setIsDriveSettingsOpen(true)}
-              className="px-2.5 py-1 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-lg text-[11px]"
+              onClick={handleQuickReconnectDrive}
+              disabled={isQuickReconnecting}
+              className="px-2.5 py-1 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-lg text-[11px] flex items-center gap-1 disabled:opacity-50"
             >
-              Neu verbinden
+              {isQuickReconnecting && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{isQuickReconnecting ? 'Verbinde…' : 'Neu verbinden'}</span>
             </button>
             <button
               type="button"

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Undo, Redo, ArrowRight, Sparkles } from 'lucide-react';
+import { Undo, Redo, ArrowRight, Sparkles, Search } from 'lucide-react';
 
 interface MobileKeyboardToolbarProps {
   onInsert: (snippet: string) => void;
@@ -7,6 +7,7 @@ interface MobileKeyboardToolbarProps {
   onRedo: () => void;
   onTab: () => void;
   onTriggerAutocomplete?: () => void;
+  onOpenSearch?: () => void;
 }
 
 export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
@@ -14,7 +15,8 @@ export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
   onUndo,
   onRedo,
   onTab,
-  onTriggerAutocomplete
+  onTriggerAutocomplete,
+  onOpenSearch
 }) => {
   const quickKeys = [
     { label: '{ }', insert: '{\n  \n}' },
@@ -86,6 +88,19 @@ export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
         >
           <Sparkles className="w-3 h-3" />
           <span>Vorschläge</span>
+        </button>
+      )}
+
+      {/* Search & Replace trigger */}
+      {onOpenSearch && (
+        <button
+          type="button"
+          title="Suchen und Ersetzen öffnen (Ctrl+F)"
+          onClick={onOpenSearch}
+          className="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 rounded text-xs flex items-center gap-1 shrink-0 active:bg-amber-500/30"
+        >
+          <Search className="w-3 h-3" />
+          <span>Suchen</span>
         </button>
       )}
 

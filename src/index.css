@@ -231,3 +231,21 @@ body .cm-tooltip.cm-completionInfo {
   color: #64748b;
   font-size: 10px;
 }
+
+/* CodeMirror 6 Search & Selection Match Highlights */
+body .cm-editor .cm-searchMatch {
+  background-color: rgba(245, 158, 11, 0.22);
+  outline: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 2px;
+}
+
+body .cm-editor .cm-searchMatch.cm-searchMatch-selected {
+  background-color: rgba(245, 158, 11, 0.42);
+  outline: 1.5px solid #fbbf24;
+  border-radius: 2px;
+}
+
+body .cm-editor .cm-selectionMatch {
+  background-color: rgba(56, 189, 248, 0.16);
+  border-radius: 2px;
+}

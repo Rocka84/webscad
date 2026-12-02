@@ -6,6 +6,13 @@ export interface GoogleDriveConfig {
   rootFolderId: string;
   rootFolderName: string;
   autoSync: boolean;
+  lastUserEmail?: string;
+  lastUserName?: string;
+}
+
+export interface DriveSignInOptions {
+  interactive?: boolean;
+  forceAccountPicker?: boolean;
 }
 
 export interface DriveFolderItem {
@@ -54,7 +61,7 @@ export interface DriveApiAdapter {
   isSignedIn(): boolean;
   getUserInfo(): DriveUserInfo | null;
   getAuthState(): DriveAuthState;
-  signIn(interactive?: boolean): Promise<DriveUserInfo>;
+  signIn(options?: boolean | DriveSignInOptions): Promise<DriveUserInfo>;
   signOut(): void;
   listFolders(parentId?: string): Promise<DriveFolderItem[]>;
   listProjectFolders(rootFolderId: string): Promise<DriveFolderItem[]>;
@@ -202,10 +209,12 @@ interface GisGlobal {
       initTokenClient(config: {
         client_id: string;
         scope: string;
+        hint?: string;
+        include_granted_scopes?: boolean;
         callback: (response: GisTokenResponse) => void;
         error_callback?: (error: { type?: string; message?: string }) => void;
       }): {
-        requestAccessToken(options?: { prompt?: string }): void;
+        requestAccessToken(options?: { prompt?: string; hint?: string }): void;
       };
       revoke?(token: string, done?: () => void): void;
     };
@@ -222,17 +231,12 @@ export class GoogleDriveClient implements DriveApiAdapter {
     this.tokenSession = this.readTokenSession();
   }
 
-  private readTokenSession(): StoredTokenSession | null {
+  private parseTokenSession(raw: string | null): StoredTokenSession | null {
+    if (!raw) return null;
     try {
-      if (typeof sessionStorage === 'undefined') return null;
-      const raw = sessionStorage.getItem(TOKEN_STORAGE_KEY);
-      if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<StoredTokenSession>;
       if (!parsed.accessToken || typeof parsed.expiresAt !== 'number') return null;
-      if (parsed.expiresAt <= Date.now() + 15_000) {
-        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-        return null;
-      }
+      if (parsed.expiresAt <= Date.now() + 15_000) return null;
       return {
         accessToken: parsed.accessToken,
         expiresAt: parsed.expiresAt,
@@ -243,13 +247,57 @@ export class GoogleDriveClient implements DriveApiAdapter {
     }
   }
 
+  private readTokenSession(): StoredTokenSession | null {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const rawLocal = localStorage.getItem(TOKEN_STORAGE_KEY);
+        if (rawLocal) {
+          const valid = this.parseTokenSession(rawLocal);
+          if (valid) return valid;
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    // Migrate valid legacy sessionStorage tokens into localStorage once
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const rawLegacy = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+        if (rawLegacy) {
+          sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+          const validLegacy = this.parseTokenSession(rawLegacy);
+          if (validLegacy) {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(validLegacy));
+            }
+            return validLegacy;
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    return null;
+  }
+
   private writeTokenSession(session: StoredTokenSession | null): void {
     this.tokenSession = session;
     try {
-      if (typeof sessionStorage === 'undefined') return;
-      if (session) {
-        sessionStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(session));
-      } else {
+      if (typeof localStorage !== 'undefined') {
+        if (session) {
+          localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(session));
+        } else {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    try {
+      if (typeof sessionStorage !== 'undefined') {
         sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       }
     } catch {
@@ -271,7 +319,9 @@ export class GoogleDriveClient implements DriveApiAdapter {
       clientId: '',
       rootFolderId: '',
       rootFolderName: '',
-      autoSync: true
+      autoSync: true,
+      lastUserEmail: '',
+      lastUserName: ''
     };
     try {
       if (typeof localStorage === 'undefined') return fallback;
@@ -282,7 +332,9 @@ export class GoogleDriveClient implements DriveApiAdapter {
         clientId: normalizeCustomClientId(typeof parsed.clientId === 'string' ? parsed.clientId : ''),
         rootFolderId: (parsed.rootFolderId ?? '').trim(),
         rootFolderName: (parsed.rootFolderName ?? '').trim(),
-        autoSync: parsed.autoSync !== false
+        autoSync: parsed.autoSync !== false,
+        lastUserEmail: typeof parsed.lastUserEmail === 'string' ? parsed.lastUserEmail.trim() : '',
+        lastUserName: typeof parsed.lastUserName === 'string' ? parsed.lastUserName.trim() : ''
       };
     } catch {
       return fallback;
@@ -302,7 +354,13 @@ export class GoogleDriveClient implements DriveApiAdapter {
       rootFolderName: (
         patch.rootFolderName !== undefined ? patch.rootFolderName : current.rootFolderName
       ).trim(),
-      autoSync: patch.autoSync !== undefined ? Boolean(patch.autoSync) : current.autoSync
+      autoSync: patch.autoSync !== undefined ? Boolean(patch.autoSync) : current.autoSync,
+      lastUserEmail: (
+        patch.lastUserEmail !== undefined ? patch.lastUserEmail : current.lastUserEmail || ''
+      ).trim(),
+      lastUserName: (
+        patch.lastUserName !== undefined ? patch.lastUserName : current.lastUserName || ''
+      ).trim()
     };
     try {
       if (typeof localStorage !== 'undefined') {
@@ -319,15 +377,27 @@ export class GoogleDriveClient implements DriveApiAdapter {
   }
 
   public isSignedIn(): boolean {
-    if (!this.tokenSession) {
-      this.tokenSession = this.readTokenSession();
+    const fromStorage = this.readTokenSession();
+    if (fromStorage) {
+      this.tokenSession = fromStorage;
+      return true;
     }
-    if (!this.tokenSession) return false;
-    if (this.tokenSession.expiresAt <= Date.now() + 15_000) {
-      this.writeTokenSession(null);
-      return false;
+    if (this.tokenSession && this.tokenSession.expiresAt > Date.now() + 15_000) {
+      if (typeof localStorage === 'undefined' && typeof sessionStorage === 'undefined') {
+        return true;
+      }
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem(TOKEN_STORAGE_KEY) === null) {
+          this.tokenSession = null;
+          return false;
+        }
+      } catch {
+        return true;
+      }
+      return true;
     }
-    return true;
+    this.tokenSession = null;
+    return false;
   }
 
   public getUserInfo(): DriveUserInfo | null {
@@ -439,7 +509,8 @@ export class GoogleDriveClient implements DriveApiAdapter {
     oauth2: NonNullable<NonNullable<GisGlobal['accounts']>['oauth2']>,
     clientId: string,
     interactive: boolean,
-    loadedDuringClick: boolean
+    loadedDuringClick: boolean,
+    hint?: string
   ): Promise<{ accessToken: string; expiresAt: number }> {
     this.cancelActiveTokenRequest?.();
 
@@ -477,6 +548,8 @@ export class GoogleDriveClient implements DriveApiAdapter {
         const client = oauth2.initTokenClient({
           client_id: clientId,
           scope: DRIVE_SCOPE,
+          ...(hint ? { hint } : {}),
+          include_granted_scopes: true,
           callback: (resp: GisTokenResponse) => {
             if (settled) return;
             settled = true;
@@ -511,7 +584,10 @@ export class GoogleDriveClient implements DriveApiAdapter {
           }
         });
 
-        client.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
+        client.requestAccessToken({
+          prompt: hint ? '' : interactive ? 'select_account' : '',
+          ...(hint ? { hint } : {})
+        });
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -522,16 +598,24 @@ export class GoogleDriveClient implements DriveApiAdapter {
     });
   }
 
-  public async signIn(interactive = true): Promise<DriveUserInfo> {
+  public async signIn(options: boolean | DriveSignInOptions = true): Promise<DriveUserInfo> {
     const originCheck = checkOAuthOriginCompatibility();
     if (!originCheck.compatible) {
       throw new Error(originCheck.reason || 'Aktuelle URL wird von Google OAuth nicht unterstützt.');
     }
 
-    const effectiveClientId = this.getEffectiveClientId();
+    const interactive = typeof options === 'boolean' ? options : (options?.interactive ?? true);
+    const forceAccountPicker =
+      typeof options === 'object' && Boolean(options?.forceAccountPicker);
+
+    const cfg = this.getConfig();
+    const effectiveClientId = this.getEffectiveClientId(cfg);
     if (!effectiveClientId) {
       throw new Error('Bitte zuerst eine Google OAuth Client-ID in den Drive-Einstellungen eintragen.');
     }
+
+    const rawHint = (cfg.lastUserEmail || '').trim();
+    const savedHint = !forceAccountPicker && rawHint.includes('@') ? rawHint : undefined;
 
     // Keep requestAccessToken strictly synchronous when GIS is preloaded so mobile browsers preserve user activation.
     let oauth2 = this.getLoadedOauth2();
@@ -549,7 +633,8 @@ export class GoogleDriveClient implements DriveApiAdapter {
       oauth2,
       effectiveClientId,
       interactive,
-      loadedDuringClick
+      loadedDuringClick,
+      savedHint
     );
 
     this.writeTokenSession({
@@ -564,12 +649,17 @@ export class GoogleDriveClient implements DriveApiAdapter {
       expiresAt: tokenData.expiresAt,
       user
     });
+    this.saveConfig({
+      lastUserEmail: user.email.includes('@') ? user.email.trim() : '',
+      lastUserName: user.displayName.trim()
+    });
     return user;
   }
 
   public signOut(): void {
     const token = this.tokenSession?.accessToken;
     this.writeTokenSession(null);
+    this.saveConfig({ lastUserEmail: '', lastUserName: '' });
     try {
       const g = (window as unknown as { google?: GisGlobal }).google;
       if (token && g?.accounts?.oauth2?.revoke) {
