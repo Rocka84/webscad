@@ -218,11 +218,23 @@ async function createMountedInstance(
   return { instance, fs, inPath, presetArgs };
 }
 
-function buildAnimationArgs(animationTime?: number): string[] {
-  if (typeof animationTime !== 'number' || !Number.isFinite(animationTime)) return [];
-  const clamped = Math.max(0, Math.min(1, animationTime));
-  const formatted = Number(clamped.toFixed(6));
-  return ['-D', `$t=${formatted}`];
+/**
+ * Prepends `$preview` and optional `$t` on line 1 of the ephemeral Emscripten VFS copy
+ * (without adding a newline, preserving error line numbers and Customizer `-p/-P` presets).
+ * OpenSCAD CLI's `-D` appends assignments at the end of the AST, after top-level variables evaluate.
+ */
+function prependRuntimeSpecialVars(
+  code: string,
+  options: { preview: boolean; animationTime?: number }
+): string {
+  const assignments: string[] = [`$preview = ${options.preview ? 'true' : 'false'};`];
+  if (typeof options.animationTime === 'number' && Number.isFinite(options.animationTime)) {
+    const clamped = Math.max(0, Math.min(1, options.animationTime));
+    const formatted = Number(clamped.toFixed(6));
+    assignments.push(`$t = ${formatted};`);
+  }
+  const cleanCode = code.startsWith('\uFEFF') ? code.slice(1) : code;
+  return `${assignments.join(' ')} ${cleanCode}`;
 }
 
 async function compileSnippetToStl(
@@ -231,16 +243,20 @@ async function compileSnippetToStl(
   files: Record<string, string | Uint8Array> | undefined,
   baseDir: string,
   id: string,
-  animationArgs: string[] = []
+  animationTime?: number
 ): Promise<ArrayBuffer | null> {
   if (!scadSnippet.trim()) return null;
   try {
     const snippetRelPath = `${baseDir ? `${baseDir}/` : ''}__webscad_debug_${id}.scad`;
+    const runtimeSnippet = prependRuntimeSpecialVars(scadSnippet, {
+      preview: true,
+      animationTime
+    });
     const { instance, fs, inPath } = await createMountedInstance(
       libraries,
       files,
       snippetRelPath,
-      scadSnippet,
+      runtimeSnippet,
       id,
       () => {},
       () => {}
@@ -251,10 +267,7 @@ async function compileSnippetToStl(
       '-o',
       outPath,
       '--backend=manifold',
-      '--enable=textmetrics',
-      '-D',
-      '$preview=true',
-      ...animationArgs
+      '--enable=textmetrics'
     ]);
     if (rc !== 0) return null;
     const raw: Uint8Array = fs.readFile(outPath);
@@ -343,11 +356,13 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
 
   try {
     const isPreview = mode === 'preview' && format === 'stl';
-    const previewFlag = isPreview ? '$preview=true' : '$preview=false';
-    const animationArgs = buildAnimationArgs(animationTime);
 
     if (isPreview) {
       // Combined single WASM pass emitting both CSG tree (for #/% debug modifiers) and colored OFF
+      const runtimeCode = prependRuntimeSpecialVars(code, {
+        preview: true,
+        animationTime
+      });
       let offText: string | null = null;
       let csgText: string | null = null;
       let mainPreviewErr: string | null = null;
@@ -357,7 +372,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
           libraries,
           files,
           mainPath,
-          code,
+          runtimeCode,
           `${id}_main`,
           (text) => {
             capturedStdout += text + '\n';
@@ -377,9 +392,6 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
           '-o',
           outOffPath,
           '--enable=textmetrics',
-          '-D',
-          previewFlag,
-          ...animationArgs,
           ...presetArgs
         ];
         if (backend === 'manifold') args.push('--backend=manifold');
@@ -424,7 +436,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
             files,
             baseDir,
             `${id}_hl`,
-            animationArgs
+            animationTime
           );
         }
         if (extracted.hasBackground) {
@@ -434,7 +446,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
             files,
             baseDir,
             `${id}_bg`,
-            animationArgs
+            animationTime
           );
         }
       }
@@ -469,11 +481,15 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
     }
 
     // Full Render (F6) or 3MF/STL export ($preview=false, no debug modifiers)
+    const runtimeCode = prependRuntimeSpecialVars(code, {
+      preview: false,
+      animationTime
+    });
     const { instance, fs, inPath, presetArgs } = await createMountedInstance(
       libraries,
       files,
       mainPath,
-      code,
+      runtimeCode,
       id,
       (text) => {
         capturedStdout += text + '\n';
@@ -486,16 +502,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
 
     if (format === '3mf') {
       const outPath = `/output_${id}.3mf`;
-      const args = [
-        inPath,
-        '-o',
-        outPath,
-        '--enable=textmetrics',
-        '-D',
-        previewFlag,
-        ...animationArgs,
-        ...presetArgs
-      ];
+      const args = [inPath, '-o', outPath, '--enable=textmetrics', ...presetArgs];
       if (backend === 'manifold') args.push('--backend=manifold');
 
       const exitCode = instance.callMain(args);
@@ -537,9 +544,6 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
       '-o',
       outStlPath,
       '--enable=textmetrics',
-      '-D',
-      previewFlag,
-      ...animationArgs,
       ...presetArgs
     ];
     if (backend === 'manifold') args.push('--backend=manifold');
