@@ -1,9 +1,13 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useImperativeHandle } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { Grid, Maximize2, Box, Layers } from 'lucide-react';
+import { Grid, Maximize2, Box, Layers, Film } from 'lucide-react';
 import { parseOffMesh } from '../services/offParser';
+
+export interface Viewport3DHandle {
+  capturePngBlob: () => Promise<Blob | null>;
+}
 
 interface Viewport3DProps {
   stlBuffer?: ArrayBuffer | null;
@@ -11,6 +15,10 @@ interface Viewport3DProps {
   highlightStl?: ArrayBuffer | null;
   backgroundStl?: ArrayBuffer | null;
   isRendering?: boolean;
+  isAnimating?: boolean;
+  isAnimationOpen?: boolean;
+  hasAnimationHint?: boolean;
+  onToggleAnimation?: () => void;
   modelKey?: string;
   renderMode?: 'preview' | 'render';
 }
@@ -32,14 +40,22 @@ function readBoolStorage(key: string, fallback: boolean): boolean {
   return fallback;
 }
 
-export const Viewport3D: React.FC<Viewport3DProps> = ({
-  stlBuffer = null,
-  offText = null,
-  highlightStl = null,
-  backgroundStl = null,
-  isRendering,
-  modelKey = ''
-}) => {
+export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
+  (
+    {
+      stlBuffer = null,
+      offText = null,
+      highlightStl = null,
+      backgroundStl = null,
+      isRendering,
+      isAnimating = false,
+      isAnimationOpen = false,
+      hasAnimationHint = false,
+      onToggleAnimation,
+      modelKey = ''
+    },
+    ref
+  ) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -487,13 +503,33 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     setShowGrid((prev) => !prev);
   };
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      capturePngBlob: () =>
+        new Promise<Blob | null>((resolve) => {
+          const renderer = rendererRef.current;
+          const scene = sceneRef.current;
+          const camera = cameraRef.current;
+          if (!renderer || !scene || !camera) {
+            resolve(null);
+            return;
+          }
+          controlsRef.current?.update();
+          renderer.render(scene, camera);
+          renderer.domElement.toBlob((blob) => resolve(blob), 'image/png');
+        })
+    }),
+    []
+  );
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950">
       {/* 3D WebGL Canvas */}
       <div ref={containerRef} className="w-full h-full touch-none" />
 
       {/* Rendering Spinner Overlay */}
-      {isRendering && (
+      {isRendering && !isAnimating && (
         <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-full border border-amber-500/30 text-amber-400 text-xs shadow-lg animate-pulse z-10">
           <div className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
           <span>WASM Rendering...</span>
@@ -574,6 +610,30 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           SEITE
         </button>
       </div>
+
+      {/* Animation ($t) Toggle (Bottom Right) */}
+      {onToggleAnimation && (
+        <button
+          type="button"
+          onClick={onToggleAnimation}
+          aria-pressed={Boolean(isAnimationOpen)}
+          title="Animation ($t) ein-/ausblenden"
+          className={`absolute bottom-3 right-3 h-8 px-2.5 rounded-xl backdrop-blur-md border flex items-center gap-1.5 text-[11px] font-mono shadow-lg transition-all active:scale-95 z-10 ${
+            isAnimationOpen
+              ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+              : 'bg-slate-900/80 hover:bg-slate-800/90 border-slate-800 text-slate-300'
+          }`}
+        >
+          <Film className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">$t</span>
+          {hasAnimationHint && !isAnimationOpen && (
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+          )}
+        </button>
+      )}
     </div>
   );
-};
+  }
+);
+
+Viewport3D.displayName = 'Viewport3D';

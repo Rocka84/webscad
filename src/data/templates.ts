@@ -101,5 +101,70 @@ difference() {
         cube([slot_depth, width + 2, 14]);
 }
 `
+  },
+  {
+    id: 'animated_gears',
+    name: 'Animiertes Zahnrad-Duo ($t)',
+    description: 'Zwei ineinandergreifende Zahnräder und Zeiger, animiert über $t (0–1)',
+    code: `// Animiertes Zahnrad-Duo (nutzt OpenSCAD $t von 0 bis 1)
+$fn = 24;
+
+teeth_a = 12;   // [8:24]
+teeth_b = 18;   // [12:36]
+thickness = 6;  // [3:15]
+
+tooth_pitch = 6.2;
+r_a = teeth_a * tooth_pitch / (2 * PI);
+r_b = teeth_b * tooth_pitch / (2 * PI);
+center_dist = r_a + r_b;
+
+module gear(teeth, pitch_r, h) {
+  difference() {
+    union() {
+      cylinder(h = h, r = pitch_r - 1.2, center = true);
+      for (i = [0 : teeth - 1]) {
+        rotate([0, 0, i * (360 / teeth)])
+          translate([pitch_r - 1.4, 0, 0])
+            linear_extrude(height = h, center = true)
+              polygon(points = [
+                [0, -1.55],
+                [2.8, -0.85],
+                [2.8, 0.85],
+                [0, 1.55]
+              ]);
+      }
+    }
+    cylinder(h = h + 2, r = 3, center = true);
+  }
+}
+
+// Grundplatte & Achsen
+color("SlateGray") {
+  translate([center_dist / 2, 0, -thickness / 2 - 2])
+    cube([center_dist + r_a + r_b + 8, max(r_a, r_b) * 2 + 8, 3], center = true);
+  translate([0, 0, 0])
+    cylinder(h = thickness + 4, r = 2.6, center = true);
+  translate([center_dist, 0, 0])
+    cylinder(h = thickness + 4, r = 2.6, center = true);
+}
+
+// Antriebsrad (links) mit Zeiger
+rotate([0, 0, $t * 360]) {
+  color("Orange") gear(teeth_a, r_a, thickness);
+  color("Gold") translate([r_a * 0.45, 0, thickness / 2 + 1])
+    cube([r_a * 0.7, 2.5, 2], center = true);
+}
+
+// Abtriebsrad (rechts, gegenläufig mit korrektem Zahnversatz)
+translate([center_dist, 0, 0])
+  rotate([0, 0, -$t * 360 * (teeth_a / teeth_b) + 180 + 180 / teeth_b]) {
+    color("DeepSkyBlue") gear(teeth_b, r_b, thickness);
+    for (k = [0 : 2]) {
+      color("LightSkyBlue") rotate([0, 0, k * 120])
+        translate([r_b * 0.45, 0, thickness / 2 + 0.8])
+          cylinder(h = 1.6, r = 2.2, center = true);
+    }
+  }
+`
   }
 ];

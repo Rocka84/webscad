@@ -161,7 +161,8 @@ class OpenSCADService {
     libraries?: Record<string, string>,
     mainPath?: string,
     parameterValues?: Record<string, string>,
-    mode: RenderMode = 'render'
+    mode: RenderMode = 'render',
+    animationTime?: number
   ): Promise<CompileResult> {
     if (!this.worker) {
       this.initWorker();
@@ -182,7 +183,8 @@ class OpenSCADService {
         files,
         libraries,
         mainPath,
-        parameterValues
+        parameterValues,
+        animationTime
       });
     });
   }

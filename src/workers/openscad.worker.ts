@@ -37,6 +37,7 @@ interface CompileRequest {
   libraries?: Record<string, string>;
   mainPath?: string;
   parameterValues?: Record<string, string>;
+  animationTime?: number;
 }
 
 interface ExtractParamsRequest {
@@ -217,12 +218,20 @@ async function createMountedInstance(
   return { instance, fs, inPath, presetArgs };
 }
 
+function buildAnimationArgs(animationTime?: number): string[] {
+  if (typeof animationTime !== 'number' || !Number.isFinite(animationTime)) return [];
+  const clamped = Math.max(0, Math.min(1, animationTime));
+  const formatted = Number(clamped.toFixed(6));
+  return ['-D', `$t=${formatted}`];
+}
+
 async function compileSnippetToStl(
   scadSnippet: string,
   libraries: Record<string, string> | undefined,
   files: Record<string, string | Uint8Array> | undefined,
   baseDir: string,
-  id: string
+  id: string,
+  animationArgs: string[] = []
 ): Promise<ArrayBuffer | null> {
   if (!scadSnippet.trim()) return null;
   try {
@@ -244,7 +253,8 @@ async function compileSnippetToStl(
       '--backend=manifold',
       '--enable=textmetrics',
       '-D',
-      '$preview=true'
+      '$preview=true',
+      ...animationArgs
     ]);
     if (rc !== 0) return null;
     const raw: Uint8Array = fs.readFile(outPath);
@@ -323,7 +333,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
     files,
     libraries,
     mainPath,
-    parameterValues
+    parameterValues,
+    animationTime
   } = data;
   const startTime = performance.now();
 
@@ -333,10 +344,12 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
   try {
     const isPreview = mode === 'preview' && format === 'stl';
     const previewFlag = isPreview ? '$preview=true' : '$preview=false';
+    const animationArgs = buildAnimationArgs(animationTime);
 
     if (isPreview) {
-      // 1. Main preview geometry via OFF (carries color() / alpha)
+      // Combined single WASM pass emitting both CSG tree (for #/% debug modifiers) and colored OFF
       let offText: string | null = null;
+      let csgText: string | null = null;
       let mainPreviewErr: string | null = null;
 
       {
@@ -355,14 +368,18 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
           parameterValues
         );
 
+        const csgPath = `/tree_${id}.csg`;
         const outOffPath = `/preview_${id}.off`;
         const args = [
           inPath,
+          '-o',
+          csgPath,
           '-o',
           outOffPath,
           '--enable=textmetrics',
           '-D',
           previewFlag,
+          ...animationArgs,
           ...presetArgs
         ];
         if (backend === 'manifold') args.push('--backend=manifold');
@@ -374,67 +391,51 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
           mainPreviewErr =
             capturedStderr || `OpenSCAD preview failed with exit code ${exitCode}`;
         }
+
+        // If syntax/parse error occurred (not just an empty top-level object from `%`), abort immediately
+        const isEmptyTopLevelOnly =
+          mainPreviewErr !== null && /Current top level object is empty/i.test(mainPreviewErr);
+        if (mainPreviewErr && !isEmptyTopLevelOnly) {
+          throw new Error(mainPreviewErr);
+        }
+
+        try {
+          csgText = fs.readFile(csgPath, { encoding: 'utf8' });
+        } catch {
+          csgText = null;
+        }
       }
 
-      // If syntax/parse error occurred (not just an empty top-level object from `%`), abort immediately
-      const isEmptyTopLevelOnly =
-        mainPreviewErr !== null && /Current top level object is empty/i.test(mainPreviewErr);
-      if (mainPreviewErr && !isEmptyTopLevelOnly) {
-        throw new Error(mainPreviewErr);
-      }
-
-      // 2. Evaluate CSG tree to detect `#` (highlight) & `%` (background/ghost) modifiers
+      // Extract `#` (highlight) & `%` (background/ghost) modifiers from the evaluated CSG tree
       let highlightStl: ArrayBuffer | null = null;
       let backgroundStl: ArrayBuffer | null = null;
 
-      {
-        const { instance, fs, inPath, presetArgs } = await createMountedInstance(
-          libraries,
-          files,
-          mainPath,
-          code,
-          `${id}_csg`,
-          () => {},
-          () => {},
-          parameterValues
-        );
-        const csgPath = `/tree_${id}.csg`;
-        const csgRc = instance.callMain([
-          inPath,
-          '-o',
-          csgPath,
-          '--enable=textmetrics',
-          '-D',
-          previewFlag,
-          ...presetArgs
-        ]);
+      if (csgText) {
+        const extracted = extractCsgDebugScad(csgText);
+        const cleanMain = (mainPath || '').replace(/^\/+/, '');
+        const baseDir = cleanMain.includes('/')
+          ? cleanMain.slice(0, cleanMain.lastIndexOf('/'))
+          : '';
 
-        if (csgRc === 0) {
-          const csgText: string = fs.readFile(csgPath, { encoding: 'utf8' });
-          const extracted = extractCsgDebugScad(csgText);
-          const cleanMain = (mainPath || '').replace(/^\/+/, '');
-          const baseDir = cleanMain.includes('/')
-            ? cleanMain.slice(0, cleanMain.lastIndexOf('/'))
-            : '';
-
-          if (extracted.hasHighlight) {
-            highlightStl = await compileSnippetToStl(
-              extracted.highlightScad,
-              libraries,
-              files,
-              baseDir,
-              `${id}_hl`
-            );
-          }
-          if (extracted.hasBackground) {
-            backgroundStl = await compileSnippetToStl(
-              extracted.backgroundScad,
-              libraries,
-              files,
-              baseDir,
-              `${id}_bg`
-            );
-          }
+        if (extracted.hasHighlight) {
+          highlightStl = await compileSnippetToStl(
+            extracted.highlightScad,
+            libraries,
+            files,
+            baseDir,
+            `${id}_hl`,
+            animationArgs
+          );
+        }
+        if (extracted.hasBackground) {
+          backgroundStl = await compileSnippetToStl(
+            extracted.backgroundScad,
+            libraries,
+            files,
+            baseDir,
+            `${id}_bg`,
+            animationArgs
+          );
         }
       }
 
@@ -485,7 +486,16 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
 
     if (format === '3mf') {
       const outPath = `/output_${id}.3mf`;
-      const args = [inPath, '-o', outPath, '--enable=textmetrics', '-D', previewFlag, ...presetArgs];
+      const args = [
+        inPath,
+        '-o',
+        outPath,
+        '--enable=textmetrics',
+        '-D',
+        previewFlag,
+        ...animationArgs,
+        ...presetArgs
+      ];
       if (backend === 'manifold') args.push('--backend=manifold');
 
       const exitCode = instance.callMain(args);
@@ -529,6 +539,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
       '--enable=textmetrics',
       '-D',
       previewFlag,
+      ...animationArgs,
       ...presetArgs
     ];
     if (backend === 'manifold') args.push('--backend=manifold');

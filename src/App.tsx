@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import JSZip from 'jszip';
-import { Viewport3D } from './components/Viewport3D';
+import { Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { CodeEditor } from './components/CodeEditor';
 import { Customizer, DESIGN_DEFAULTS_ID } from './components/Customizer';
 import { Header } from './components/Header';
 import { ConsoleDrawer } from './components/ConsoleDrawer';
+import { AnimationBar } from './components/AnimationBar';
 import { LibrariesModal } from './components/LibrariesModal';
 import { ProjectSidebar } from './components/ProjectSidebar';
 import { ProjectsHubModal } from './components/ProjectsHubModal';
@@ -13,6 +14,8 @@ import { DriveSettingsModal } from './components/DriveSettingsModal';
 import { SyncConflictModal } from './components/SyncConflictModal';
 import { TEMPLATES, Template } from './data/templates';
 import { openscadService, OpenScadParamSchema, RenderMode } from './services/openscad';
+import { useAnimationPlayer } from './hooks/useAnimationPlayer';
+import { CachedAnimationFrame, detectAnimationUsage } from './services/animationUtils';
 import {
   libraryStorage,
   projectStorage,
@@ -80,6 +83,7 @@ interface QueuedRender {
   mainPath: string;
   paramValues: Record<string, string>;
   mode: RenderMode;
+  animationTime?: number;
 }
 
 const DEFAULT_BLANK_SCAD =
@@ -172,8 +176,15 @@ export function App() {
   activeProjectIdRef.current = activeProjectId;
   const activeProjectMetaRef = useRef(activeProjectMeta);
   activeProjectMetaRef.current = activeProjectMeta;
+  const activeFilePathRef = useRef(activeFilePath);
+  activeFilePathRef.current = activeFilePath;
+  const viewportRef = useRef<Viewport3DHandle | null>(null);
 
   const projectDisplayName = activeProjectMeta?.name || 'MeineBox';
+  const activeFileBaseName =
+    (activeFilePath ? activeFilePath.split('/').pop()?.replace(/\.scad$/i, '') : '') ||
+    projectDisplayName;
+  const hasAnimationHint = useMemo(() => detectAnimationUsage(code), [code]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -226,6 +237,51 @@ export function App() {
     setMissingIncludes(extractMissingIncludesFromLog(log));
   }, []);
 
+  const handleApplyAnimationFrame = useCallback(
+    (frame: CachedAnimationFrame, frameStdout: string, frameStderr: string) => {
+      setOffText(frame.offText);
+      setStlBuffer(frame.stlBuffer);
+      setHighlightStl(frame.highlightStl);
+      setBackgroundStl(frame.backgroundStl);
+      setLastRenderMode('preview');
+      setStlModelKey(`${activeProjectIdRef.current}:${activeFilePathRef.current}`);
+      setStdout(frameStdout);
+      setStderr(frameStderr);
+      setDurationMs(frame.durationMs);
+      if (frameStderr) checkMissingInclude(frameStderr);
+    },
+    [checkMissingInclude]
+  );
+
+  const handleAnimationError = useCallback(
+    (errMsg: string, errStderr: string, errStdout: string) => {
+      setStderr(errStderr || errMsg);
+      if (errStdout) setStdout(errStdout);
+      setIsConsoleOpen(true);
+      checkMissingInclude([errStderr, errMsg].filter(Boolean).join('\n'));
+    },
+    [checkMissingInclude]
+  );
+
+  const animation = useAnimationPlayer({
+    code,
+    activeFilePath,
+    projectFiles,
+    installedLibraries,
+    activeParamValues,
+    isWasmReady,
+    viewportRef,
+    onApplyFrame: handleApplyAnimationFrame,
+    onError: handleAnimationError,
+    onToast: showToast,
+    activeFileBaseName
+  });
+
+  const animationTimeRef = useRef<number | undefined>(undefined);
+  animationTimeRef.current = animation.isOpen ? animation.currentT : undefined;
+  const animationPauseRef = useRef(animation.pause);
+  animationPauseRef.current = animation.pause;
+
   // Native AST Parameter Schema extraction via OpenSCAD `-o .param`
   const extractParamsForFile = useCallback(
     async (
@@ -273,8 +329,16 @@ export function App() {
       libsToPass: Record<string, string> = installedLibraries,
       mainPath: string = activeFilePath,
       paramValuesToPass: Record<string, string> = activeParamValues,
-      mode: RenderMode = 'preview'
+      mode: RenderMode = 'preview',
+      animationTimeOverride?: number | null
     ) => {
+      const resolvedAnimTime =
+        animationTimeOverride === null
+          ? undefined
+          : animationTimeOverride !== undefined
+          ? animationTimeOverride
+          : animationTimeRef.current;
+
       if (isRenderingRef.current) {
         pendingRenderRef.current = {
           code: codeToRender,
@@ -282,7 +346,8 @@ export function App() {
           libs: libsToPass,
           mainPath,
           paramValues: paramValuesToPass,
-          mode
+          mode,
+          animationTime: resolvedAnimTime
         };
         return;
       }
@@ -300,7 +365,8 @@ export function App() {
           Object.keys(libsToPass).length > 0 ? libsToPass : undefined,
           mainPath || undefined,
           Object.keys(paramValuesToPass).length > 0 ? paramValuesToPass : undefined,
-          mode
+          mode,
+          resolvedAnimTime
         );
         setOffText(result.offText);
         setStlBuffer(result.stlBuffer);
@@ -338,7 +404,8 @@ export function App() {
             queued.libs,
             queued.mainPath,
             queued.paramValues,
-            queued.mode
+            queued.mode,
+            queued.animationTime === undefined ? null : queued.animationTime
           );
         }
       }
@@ -867,6 +934,7 @@ export function App() {
   // Update code from CodeEditor, persist to project store, re-extract parameters & schedule Drive sync
   const handleCodeChange = useCallback(
     (newCode: string) => {
+      animationPauseRef.current();
       setCode(newCode);
 
       let nextFiles = projectFiles;
@@ -1069,6 +1137,7 @@ export function App() {
 
   // Switch active file within the current project
   const handleSelectProjectFile = async (selectedPath: string) => {
+    animationPauseRef.current();
     await flushPendingFileSave();
 
     const updatedFiles =
@@ -1114,6 +1183,7 @@ export function App() {
 
   // Create a new file inside the active project (from Sidebar)
   const handleCreateFileInProject = async (relPath: string) => {
+    animationPauseRef.current();
     const check = validateRelativePath(relPath);
     if (!check.valid) throw new Error(check.error || 'Ungültiger Pfad.');
     const targetPath = check.normalized;
@@ -1191,6 +1261,7 @@ export function App() {
 
   // Delete a file inside the active project
   const handleDeleteFileInProject = async (relPath: string) => {
+    animationPauseRef.current();
     if (Object.keys(projectFiles).length <= 1) {
       showToast('Die letzte Datei im Projekt kann nicht gelöscht werden.');
       return;
@@ -1506,6 +1577,7 @@ export function App() {
 
   // Open an existing project (Browser or Google Drive)
   const handleOpenProjectFromHub = async (item: ProjectListItem) => {
+    animationPauseRef.current();
     await flushPendingFileSave();
     setLoadingProjectId(item.id);
     if (item.isRemoteOnly) {
@@ -1562,6 +1634,7 @@ export function App() {
   };
 
   const handleCreateBlankProject = async (name: string, storageType: ProjectStorageType) => {
+    animationPauseRef.current();
     await flushPendingFileSave();
     const created = await projectRepository.createProject({
       name,
@@ -1582,6 +1655,7 @@ export function App() {
     name: string,
     storageType: ProjectStorageType
   ) => {
+    animationPauseRef.current();
     await flushPendingFileSave();
     const created = await projectRepository.createProject({
       name,
@@ -1651,6 +1725,9 @@ export function App() {
   };
 
   const handleDeleteProject = async (item: ProjectListItem) => {
+    if (item.id === activeProjectId) {
+      animationPauseRef.current();
+    }
     if (fileSaveDebounceRef.current !== null && item.id === activeProjectId) {
       window.clearTimeout(fileSaveDebounceRef.current);
       fileSaveDebounceRef.current = null;
@@ -1819,12 +1896,27 @@ export function App() {
     activeParamValues
   ]);
 
-  const activeFileBaseName =
-    (activeFilePath ? activeFilePath.split('/').pop()?.replace(/\.scad$/i, '') : '') ||
-    projectDisplayName;
+  const handleToggleAnimation = useCallback(() => {
+    if (animation.isOpen) {
+      const shouldResetRender = animation.closeAnimation();
+      if (shouldResetRender) {
+        handleRender(
+          code,
+          projectFiles,
+          installedLibraries,
+          activeFilePath,
+          activeParamValues,
+          'preview',
+          null
+        );
+      }
+    } else {
+      animation.openAnimation();
+    }
+  }, [animation, handleRender, code, projectFiles, installedLibraries, activeFilePath, activeParamValues]);
 
   const ensureExportStlBuffer = async (): Promise<ArrayBuffer | null> => {
-    if (lastRenderMode === 'render' && stlBuffer && stlBuffer.byteLength > 0) {
+    if (!animation.isOpen && lastRenderMode === 'render' && stlBuffer && stlBuffer.byteLength > 0) {
       return stlBuffer;
     }
     try {
@@ -1837,7 +1929,8 @@ export function App() {
         Object.keys(installedLibraries).length > 0 ? installedLibraries : undefined,
         activeFilePath || undefined,
         Object.keys(activeParamValues).length > 0 ? activeParamValues : undefined,
-        'render'
+        'render',
+        animation.isOpen ? animation.currentT : undefined
       );
       const finalStl = res.stlBuffer ?? res.buffer;
       setOffText(res.offText);
@@ -1877,7 +1970,8 @@ export function App() {
         Object.keys(installedLibraries).length > 0 ? installedLibraries : undefined,
         activeFilePath || undefined,
         Object.keys(activeParamValues).length > 0 ? activeParamValues : undefined,
-        'render'
+        'render',
+        animation.isOpen ? animation.currentT : undefined
       );
       const blob = new Blob([res.buffer], { type: 'model/3mf' });
       downloadBlob(blob, `${activeFileBaseName}.3mf`);
@@ -2241,11 +2335,16 @@ export function App() {
                 }`}
               >
                 <Viewport3D
+                  ref={viewportRef}
                   stlBuffer={stlBuffer}
                   offText={offText}
                   highlightStl={highlightStl}
                   backgroundStl={backgroundStl}
                   isRendering={isRendering}
+                  isAnimating={animation.isPlaying}
+                  isAnimationOpen={animation.isOpen}
+                  hasAnimationHint={hasAnimationHint}
+                  onToggleAnimation={handleToggleAnimation}
                   modelKey={stlModelKey}
                   renderMode={lastRenderMode}
                 />
@@ -2315,11 +2414,16 @@ export function App() {
           {viewMode === '3d' && (
             <div className="h-full w-full">
               <Viewport3D
+                ref={viewportRef}
                 stlBuffer={stlBuffer}
                 offText={offText}
                 highlightStl={highlightStl}
                 backgroundStl={backgroundStl}
                 isRendering={isRendering}
+                isAnimating={animation.isPlaying}
+                isAnimationOpen={animation.isOpen}
+                hasAnimationHint={hasAnimationHint}
+                onToggleAnimation={handleToggleAnimation}
                 modelKey={stlModelKey}
                 renderMode={lastRenderMode}
               />
@@ -2327,6 +2431,34 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* OpenSCAD Animation ($t) Timeline Bar */}
+      {animation.isOpen && !isKeyboardOpen && (
+        <AnimationBar
+          isPlaying={animation.isPlaying}
+          isFrameRendering={animation.isFrameRendering}
+          isWasmReady={isWasmReady}
+          hasAnimationHint={hasAnimationHint}
+          fps={animation.fps}
+          steps={animation.steps}
+          loopMode={animation.loopMode}
+          currentStep={animation.currentStep}
+          currentT={animation.currentT}
+          cachedStepsCount={animation.cachedStepsCount}
+          exportProgress={animation.exportProgress}
+          onTogglePlay={animation.togglePlay}
+          onReset={animation.resetToStart}
+          onStepBy={animation.stepBy}
+          onScrubToStep={animation.scrubToStep}
+          onChangeT={animation.setCustomT}
+          onChangeFps={animation.setFps}
+          onChangeSteps={animation.setSteps}
+          onCycleLoopMode={animation.cycleLoopMode}
+          onExportPngSequence={animation.exportPngSequence}
+          onCancelExport={animation.cancelExport}
+          onClose={handleToggleAnimation}
+        />
+      )}
 
       {/* Bottom Console Drawer */}
       <ConsoleDrawer
