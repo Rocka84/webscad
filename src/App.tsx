@@ -2214,6 +2214,13 @@ export function App() {
               setMoveTargetProject({ ...activeProjectMeta, isRemoteOnly: false });
             }
           }}
+          splitOrientation={splitOrientation}
+          onChangeSplitOrientation={(next) => {
+            setSplitOrientation(next);
+            if (viewMode === 'code' || viewMode === '3d') {
+              setViewMode('split');
+            }
+          }}
         />
 
         {/* Main Editor & Viewport Area */}
@@ -2242,51 +2249,6 @@ export function App() {
                   modelKey={stlModelKey}
                   renderMode={lastRenderMode}
                 />
-
-                {!isRendering && (
-                  <div
-                    role="group"
-                    aria-label="Anordnung im geteilten Modus"
-                    className="absolute top-3 left-3 z-10 flex items-center gap-1 bg-slate-900/85 backdrop-blur-md p-1 rounded-xl border border-slate-700/70 shadow-lg"
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={splitOrientation === 'stacked'}
-                      onClick={() => setSplitOrientation('stacked')}
-                      title={
-                        viewMode === 'customizer'
-                          ? 'Übereinander (3D oben, Customizer unten)'
-                          : 'Übereinander (3D oben, Code unten)'
-                      }
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
-                        splitOrientation === 'stacked'
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                          : 'text-slate-400 hover:text-slate-200 border-transparent'
-                      }`}
-                    >
-                      <SplitSquareVertical className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden sm:inline">Übereinander</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={splitOrientation === 'side-by-side'}
-                      onClick={() => setSplitOrientation('side-by-side')}
-                      title={
-                        viewMode === 'customizer'
-                          ? 'Nebeneinander (Customizer links, 3D rechts)'
-                          : 'Nebeneinander (Code links, 3D rechts)'
-                      }
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-all active:scale-95 border ${
-                        splitOrientation === 'side-by-side'
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                          : 'text-slate-400 hover:text-slate-200 border-transparent'
-                      }`}
-                    >
-                      <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden sm:inline">Nebeneinander</span>
-                    </button>
-                  </div>
-                )}
               </div>
               <div
                 className={`relative flex flex-col min-h-0 min-w-0 ${

@@ -14,6 +14,7 @@ import {
   autocompletion,
   acceptCompletion,
   completionKeymap,
+  currentCompletions,
   closeBrackets,
   closeBracketsKeymap,
   startCompletion
@@ -41,7 +42,9 @@ import {
   OpenScadWorkspaceContext,
   createOpenScadCompletionSource,
   createOpenScadHoverTooltipExtension,
-  createOpenScadSignatureTooltipExtension
+  createOpenScadSignatureTooltipExtension,
+  dismissSignatureTooltip,
+  triggerSignatureTooltip
 } from '../services/openscadCompletions';
 import {
   EMPTY_SEARCH_STATS,
@@ -202,7 +205,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         autocompletion({
           override: [completionSource],
           activateOnTyping: true,
-          activateOnTypingDelay: 80,
+          activateOnTypingDelay: 220,
           maxRenderedOptions: 40,
           closeOnBlur: true,
           icons: true,
@@ -241,11 +244,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
           {
             key: 'Escape',
-            run: () => {
+            run: (view) => {
+              if (currentCompletions(view.state).length > 0) return false;
+              if (dismissSignatureTooltip(view)) return true;
               if (!isSearchOpenRef.current) return false;
               closeSearchUiRef.current();
               return true;
             }
+          },
+          {
+            key: 'Mod-Shift-Space',
+            run: triggerSignatureTooltip,
+            preventDefault: true
           },
           ...closeBracketsKeymap,
           ...completionKeymap,
@@ -335,7 +345,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const selection = state.selection.main;
     dispatch({
       changes: { from: selection.from, to: selection.to, insert: snippet },
-      selection: { anchor: selection.from + snippet.length }
+      selection: { anchor: selection.from + snippet.length },
+      userEvent: 'input.type'
     });
     view.focus();
   };

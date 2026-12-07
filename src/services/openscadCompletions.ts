@@ -1,10 +1,11 @@
-import { Extension, StateEffect, StateField } from '@codemirror/state';
+import { EditorState, Extension, Facet, MapMode, StateEffect, StateField } from '@codemirror/state';
 import { EditorView, Tooltip, hoverTooltip, showTooltip } from '@codemirror/view';
 import {
   Completion,
   CompletionContext,
   CompletionResult,
   CompletionSource,
+  currentCompletions,
   snippetCompletion
 } from '@codemirror/autocomplete';
 import { ProjectFileContent, fileContentToString } from './projectUtils';
@@ -1444,8 +1445,11 @@ export function buildOpenScadCompletions(
   const workspaceSymbols = collectWorkspaceSymbols(docText, ctx);
   const callCtx = !inCommentOrString ? findEnclosingCall(docText, pos) : null;
 
-  if (!token && !explicit && !(callCtx && callCtx.isTypingParamName)) {
-    return null;
+  if (!explicit) {
+    const isSpecialPrefix = token.startsWith('$');
+    if (!isSpecialPrefix && token.length < 2) {
+      return null;
+    }
   }
 
   const options: Completion[] = [];
@@ -1614,11 +1618,10 @@ function buildSignatureTooltipDOM(hint: SignatureHint): HTMLElement {
 
   const activeParamDesc =
     hint.activeParamIndex >= 0 ? hint.params[hint.activeParamIndex]?.description : undefined;
-  const subText = activeParamDesc || hint.description;
-  if (subText) {
+  if (activeParamDesc) {
     const descRow = document.createElement('div');
     descRow.className = 'cm-scad-sig-desc';
-    descRow.textContent = subText;
+    descRow.textContent = activeParamDesc;
     dom.appendChild(descRow);
   }
 
@@ -1644,14 +1647,135 @@ function buildHoverTooltipDOM(symbol: OpenScadSymbol): HTMLElement {
   if (symbol.source) {
     const src = document.createElement('div');
     src.className = 'cm-scad-hover-source';
-    src.textContent = `Quelle: ${symbol.source}`;
+    src.textContent = symbol.source;
     dom.appendChild(src);
   }
 
   return dom;
 }
 
+const signatureContextFacet = Facet.define<
+  () => OpenScadWorkspaceContext,
+  () => OpenScadWorkspaceContext
+>({
+  combine: (values) => values[values.length - 1] || (() => ({}))
+});
+
 const signatureFocusEffect = StateEffect.define<boolean>();
+const signatureDismissEffect = StateEffect.define<void>();
+const signatureTriggerEffect = StateEffect.define<void>();
+
+const signatureFocusField = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(signatureFocusEffect)) return eff.value;
+    }
+    return value;
+  }
+});
+
+interface SignatureTooltipState {
+  activeOpenParenPos: number | null;
+  tooltip: Tooltip | null;
+}
+
+const EMPTY_SIGNATURE_STATE: SignatureTooltipState = {
+  activeOpenParenPos: null,
+  tooltip: null
+};
+
+function isCompletionPopupOpen(state: EditorState): boolean {
+  return currentCompletions(state).length > 0;
+}
+
+const signatureTooltipField = StateField.define<SignatureTooltipState>({
+  create: () => EMPTY_SIGNATURE_STATE,
+  update(prev, tr) {
+    const hasFocus = tr.state.field(signatureFocusField);
+    if (!hasFocus) return EMPTY_SIGNATURE_STATE;
+
+    if (tr.effects.some((e) => e.is(signatureDismissEffect))) {
+      return EMPTY_SIGNATURE_STATE;
+    }
+
+    if (isCompletionPopupOpen(tr.state)) {
+      return EMPTY_SIGNATURE_STATE;
+    }
+
+    const explicitTrigger = tr.effects.some((e) => e.is(signatureTriggerEffect));
+    let typedTriggerChar = false;
+    if (tr.docChanged && tr.isUserEvent('input.type')) {
+      tr.changes.iterChanges((_fA, _tA, _fB, _tB, inserted) => {
+        if (inserted.length > 0 && inserted.length <= 4) {
+          const txt = inserted.toString();
+          if (txt.includes('(') || txt.includes(',')) {
+            typedTriggerChar = true;
+          }
+        }
+      });
+    }
+
+    const mappedPrevPos =
+      prev.activeOpenParenPos !== null
+        ? tr.changes.mapPos(prev.activeOpenParenPos, 1, MapMode.TrackDel)
+        : null;
+
+    if (!explicitTrigger && !typedTriggerChar && mappedPrevPos === null) {
+      return EMPTY_SIGNATURE_STATE;
+    }
+
+    const focusToggled = tr.effects.some((e) => e.is(signatureFocusEffect));
+    if (!tr.docChanged && !tr.selection && !explicitTrigger && !focusToggled) {
+      return prev;
+    }
+
+    const head = tr.state.selection.main.head;
+    const hint = getSignatureHint(
+      tr.state.doc.toString(),
+      head,
+      tr.state.facet(signatureContextFacet)()
+    );
+    const hasParams = hint ? hint.params.length > 0 || !/\(\s*\)/.test(hint.signature) : false;
+    if (!hint || (!explicitTrigger && !hasParams)) {
+      return EMPTY_SIGNATURE_STATE;
+    }
+
+    if (!typedTriggerChar && !explicitTrigger && hint.pos !== mappedPrevPos) {
+      return EMPTY_SIGNATURE_STATE;
+    }
+
+    return {
+      activeOpenParenPos: hint.pos,
+      tooltip: {
+        pos: hint.pos,
+        above: true,
+        create: () => ({ dom: buildSignatureTooltipDOM(hint), offset: { x: 0, y: 8 } })
+      }
+    };
+  },
+  provide: (f) => showTooltip.from(f, (s) => s.tooltip)
+});
+
+/**
+ * Dismisses the active OpenSCAD signature hint tooltip, if any.
+ */
+export function dismissSignatureTooltip(view: EditorView): boolean {
+  const active = view.state.field(signatureTooltipField, false)?.tooltip;
+  if (!active) return false;
+  view.dispatch({ effects: signatureDismissEffect.of() });
+  return true;
+}
+
+/**
+ * Explicitly triggers the OpenSCAD signature hint tooltip at the current cursor position.
+ */
+export function triggerSignatureTooltip(view: EditorView): boolean {
+  view.dispatch({
+    effects: [signatureFocusEffect.of(true), signatureTriggerEffect.of()]
+  });
+  return true;
+}
 
 /**
  * Creates a CodeMirror 6 extension showing live parameter hints while typing inside module/function calls.
@@ -1659,40 +1783,6 @@ const signatureFocusEffect = StateEffect.define<boolean>();
 export function createOpenScadSignatureTooltipExtension(
   getContext: () => OpenScadWorkspaceContext
 ): Extension {
-  const focusField = StateField.define<boolean>({
-    create: () => false,
-    update(value, tr) {
-      for (const eff of tr.effects) {
-        if (eff.is(signatureFocusEffect)) return eff.value;
-      }
-      return value;
-    }
-  });
-
-  const signatureTooltipField = StateField.define<Tooltip | null>({
-    create: () => null,
-    update(prev, tr) {
-      const hasFocus = tr.state.field(focusField);
-      if (!hasFocus) return null;
-
-      const focusToggled = tr.effects.some((e) => e.is(signatureFocusEffect));
-      if (!tr.docChanged && !tr.selection && !focusToggled) {
-        return prev;
-      }
-
-      const head = tr.state.selection.main.head;
-      const hint = getSignatureHint(tr.state.doc.toString(), head, getContext());
-      if (!hint) return null;
-
-      return {
-        pos: hint.pos,
-        above: true,
-        create: () => ({ dom: buildSignatureTooltipDOM(hint), offset: { x: 0, y: 8 } })
-      };
-    },
-    provide: (f) => showTooltip.from(f)
-  });
-
   const focusHandlers = EditorView.domEventHandlers({
     focus(_event, view) {
       view.dispatch({ effects: signatureFocusEffect.of(true) });
@@ -1708,7 +1798,12 @@ export function createOpenScadSignatureTooltipExtension(
     }
   });
 
-  return [focusField, signatureTooltipField, focusHandlers];
+  return [
+    signatureContextFacet.of(getContext),
+    signatureFocusField,
+    signatureTooltipField,
+    focusHandlers
+  ];
 }
 
 /**
@@ -1717,16 +1812,24 @@ export function createOpenScadSignatureTooltipExtension(
 export function createOpenScadHoverTooltipExtension(
   getContext: () => OpenScadWorkspaceContext
 ): Extension {
-  return hoverTooltip((view, pos) => {
-    const docText = view.state.doc.toString();
-    const docInfo = getHoverDoc(docText, pos, getContext());
-    if (!docInfo) return null;
+  return hoverTooltip(
+    (view, pos) => {
+      if (isCompletionPopupOpen(view.state)) return null;
+      const docText = view.state.doc.toString();
+      const docInfo = getHoverDoc(docText, pos, getContext());
+      if (!docInfo) return null;
 
-    return {
-      pos: docInfo.from,
-      end: docInfo.to,
-      above: true,
-      create: () => ({ dom: buildHoverTooltipDOM(docInfo.symbol), offset: { x: 0, y: 8 } })
-    };
-  });
+      return {
+        pos: docInfo.from,
+        end: docInfo.to,
+        above: true,
+        create: () => ({ dom: buildHoverTooltipDOM(docInfo.symbol), offset: { x: 0, y: 8 } })
+      };
+    },
+    {
+      hoverTime: 750,
+      hideOnChange: true,
+      hideOn: (tr) => isCompletionPopupOpen(tr.state)
+    }
+  );
 }

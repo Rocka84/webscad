@@ -25,7 +25,9 @@ import {
   Code2,
   AlertTriangle,
   CheckCircle2,
-  Check
+  Check,
+  SplitSquareVertical,
+  SplitSquareHorizontal
 } from 'lucide-react';
 import { ProjectMeta } from '../services/libraryStorage';
 import { ProjectFileContent, fileContentToString, getFileByteLength } from '../services/projectUtils';
@@ -54,6 +56,8 @@ interface ProjectSidebarProps {
   onSyncNow: () => void;
   onExportProjectZip: () => void;
   onMoveProject: () => void;
+  splitOrientation: 'stacked' | 'side-by-side';
+  onChangeSplitOrientation: (orientation: 'stacked' | 'side-by-side') => void;
 }
 
 function formatSize(bytes: number): string {
@@ -79,7 +83,9 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onOpenProjectsHub,
   onSyncNow,
   onExportProjectZip,
-  onMoveProject
+  onMoveProject,
+  splitOrientation,
+  onChangeSplitOrientation
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [scadOnly, setScadOnly] = useState(false);
@@ -649,6 +655,50 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
 
         {/* Footer Actions */}
         <div className="p-2.5 border-t border-slate-800 bg-slate-950/60 space-y-1.5 shrink-0 pb-[max(0.625rem,var(--sab))]">
+          <div className="space-y-1 pb-1.5 border-b border-slate-800/80">
+            <div className="text-[10px] uppercase tracking-wider font-mono text-slate-500 px-0.5">
+              Geteilte Ansicht
+            </div>
+            <div
+              role="group"
+              aria-label="Anordnung im geteilten Modus"
+              className="grid grid-cols-2 gap-1 bg-slate-900/90 p-0.5 rounded-xl border border-slate-800"
+            >
+              <button
+                type="button"
+                aria-pressed={splitOrientation === 'stacked'}
+                onClick={() => {
+                  onChangeSplitOrientation('stacked');
+                  closeOnMobile();
+                }}
+                className={`h-8 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 min-w-0 transition-colors border ${
+                  splitOrientation === 'stacked'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                    : 'text-slate-400 hover:text-slate-200 border-transparent'
+                }`}
+              >
+                <SplitSquareVertical className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Übereinander</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={splitOrientation === 'side-by-side'}
+                onClick={() => {
+                  onChangeSplitOrientation('side-by-side');
+                  closeOnMobile();
+                }}
+                className={`h-8 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 min-w-0 transition-colors border ${
+                  splitOrientation === 'side-by-side'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                    : 'text-slate-400 hover:text-slate-200 border-transparent'
+                }`}
+              >
+                <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Nebeneinander</span>
+              </button>
+            </div>
+          </div>
+
           <button
             type="button"
             onClick={onExportProjectZip}
