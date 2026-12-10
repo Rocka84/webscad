@@ -21,7 +21,8 @@ import {
   BookOpen,
   Check,
   Loader2,
-  FolderTree
+  FolderTree,
+  Type
 } from 'lucide-react';
 import { TEMPLATES, Template } from '../data/templates';
 import { ProjectStorageType } from '../services/libraryStorage';
@@ -55,6 +56,7 @@ interface ProjectsHubModalProps {
   onDeleteProject: (item: ProjectListItem) => Promise<void> | void;
   onOpenDriveSettings: () => void;
   onOpenLibraries: () => void;
+  onOpenFonts?: () => void;
 }
 
 type StorageFilter = 'all' | 'browser' | 'gdrive';
@@ -95,7 +97,8 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
   onDuplicateProject,
   onDeleteProject,
   onOpenDriveSettings,
-  onOpenLibraries
+  onOpenLibraries,
+  onOpenFonts
 }) => {
   const [filter, setFilter] = useState<StorageFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -824,6 +827,19 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               <BookOpen className="w-4 h-4 text-indigo-400" />
               <span className="hidden sm:inline">Bibliotheken</span>
             </button>
+            {onOpenFonts && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenFonts();
+                }}
+                className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors"
+              >
+                <Type className="w-4 h-4 text-emerald-400" />
+                <span className="hidden sm:inline">Schriftarten</span>
+              </button>
+            )}
           </div>
 
           <button

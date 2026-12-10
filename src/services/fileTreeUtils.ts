@@ -4,6 +4,7 @@ import {
   getFileByteLength,
   isBinaryProjectFile
 } from './projectUtils';
+import { isFontFile, parseFontMetadata } from './fontUtils';
 
 export interface FolderTreeNode {
   type: 'folder';
@@ -22,6 +23,8 @@ export interface FileTreeNodeItem {
   isScad: boolean;
   isJson: boolean;
   isBinary: boolean;
+  isFont: boolean;
+  fontFamily?: string;
   sizeBytes: number;
   profileCount: number;
 }
@@ -182,7 +185,12 @@ export function buildFileTree(
     const ext = dotIdx > 0 ? name.slice(dotIdx + 1).toLowerCase() : '';
     const isScad = ext === 'scad';
     const isJson = ext === 'json';
+    const isFont = isFontFile(path);
     const isBinary = isBinaryProjectFile(path) || content instanceof Uint8Array;
+    let fontFamily: string | undefined;
+    if (isFont && content instanceof Uint8Array) {
+      fontFamily = parseFontMetadata(content, name).family || undefined;
+    }
 
     let profileCount = 0;
     if (isScad) {
@@ -200,6 +208,8 @@ export function buildFileTree(
       isScad,
       isJson,
       isBinary,
+      isFont,
+      ...(fontFamily ? { fontFamily } : {}),
       sizeBytes: getFileByteLength(content),
       profileCount
     });
@@ -246,6 +256,9 @@ export function buildOpenScadImportSnippet(relPath: string): string {
   const clean = normalizeRelativePath(relPath) || relPath.replace(/^\/+/, '');
   if (/\.scad$/i.test(clean)) {
     return `include <${clean}>`;
+  }
+  if (isFontFile(clean)) {
+    return `use <${clean}>`;
   }
   return `import("${clean}");`;
 }

@@ -67,6 +67,7 @@ export interface UseAnimationPlayerOptions {
   activeFilePath: string;
   projectFiles: Record<string, ProjectFileContent>;
   installedLibraries: Record<string, string>;
+  installedFonts?: Record<string, Uint8Array>;
   activeParamValues: Record<string, string>;
   isWasmReady: boolean;
   viewportRef: React.RefObject<Viewport3DHandle | null>;
@@ -82,6 +83,7 @@ export function useAnimationPlayer(options: UseAnimationPlayerOptions) {
     activeFilePath,
     projectFiles,
     installedLibraries,
+    installedFonts,
     activeParamValues,
     isWasmReady,
     viewportRef,
@@ -113,11 +115,21 @@ export function useAnimationPlayer(options: UseAnimationPlayerOptions) {
         activeFilePath,
         files: projectFiles,
         libraries: installedLibraries,
+        fonts: installedFonts,
         parameterValues: activeParamValues,
         steps,
         loopMode
       }),
-    [code, activeFilePath, projectFiles, installedLibraries, activeParamValues, steps, loopMode]
+    [
+      code,
+      activeFilePath,
+      projectFiles,
+      installedLibraries,
+      installedFonts,
+      activeParamValues,
+      steps,
+      loopMode
+    ]
   );
 
   // Refs for fresh access inside async playback/export loops

@@ -1,5 +1,6 @@
-// IndexedDB persistent storage for libraries and multi-file projects
+// IndexedDB persistent storage for libraries, fonts, and multi-file projects
 import { ProjectFileContent, countScadFiles, pickDefaultScadPath } from './projectUtils';
+import { ParsedFontMetadata, parseFontMetadata, sanitizeFontPath } from './fontUtils';
 
 export interface StoredFile {
   path: string; // e.g., "Chamfers-for-OpenSCAD/Chamfer.scad" or "parts/arm.scad"
@@ -9,9 +10,22 @@ export interface StoredFile {
   updatedAt: number;
 }
 
+export interface StoredFontFile {
+  path: string;
+  content: Uint8Array;
+  family: string;
+  style: string;
+  altFamily?: string;
+  faceCount?: number;
+  faces?: Array<{ family: string; style: string; altFamily?: string }>;
+  size: number;
+  updatedAt: number;
+}
+
 const DB_NAME = 'webscad_db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const STORE_LIBRARIES = 'libraries';
+const STORE_FONTS = 'fonts';
 const STORE_PROJECT_FILES = 'project_files';
 const STORE_SAVED_PROJECTS = 'saved_projects';
 const STORE_SAVED_PROJECT_DATA = 'saved_project_data';
@@ -133,19 +147,31 @@ interface SavedProjectDataRecord {
   files: Record<string, ProjectFileContent>;
 }
 
+let sharedDbPromise: Promise<IDBDatabase> | null = null;
+
+function toUint8Array(val: unknown): Uint8Array {
+  if (val instanceof Uint8Array) return val;
+  if (val instanceof ArrayBuffer) return new Uint8Array(val);
+  if (ArrayBuffer.isView(val)) {
+    return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+  }
+  return new Uint8Array(0);
+}
+
 class StorageBase {
-  private dbPromise: Promise<IDBDatabase> | null = null;
-
   protected getDB(): Promise<IDBDatabase> {
-    if (this.dbPromise) return this.dbPromise;
+    if (sharedDbPromise) return sharedDbPromise;
 
-    this.dbPromise = new Promise((resolve, reject) => {
+    sharedDbPromise = new Promise((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
 
       request.onupgradeneeded = (event) => {
         const db = (event.target as IDBOpenDBRequest).result;
         if (!db.objectStoreNames.contains(STORE_LIBRARIES)) {
           db.createObjectStore(STORE_LIBRARIES, { keyPath: 'path' });
+        }
+        if (!db.objectStoreNames.contains(STORE_FONTS)) {
+          db.createObjectStore(STORE_FONTS, { keyPath: 'path' });
         }
         if (!db.objectStoreNames.contains(STORE_PROJECT_FILES)) {
           db.createObjectStore(STORE_PROJECT_FILES, { keyPath: 'path' });
@@ -158,11 +184,21 @@ class StorageBase {
         }
       };
 
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          sharedDbPromise = null;
+        };
+        resolve(db);
+      };
+      request.onerror = () => {
+        sharedDbPromise = null;
+        reject(request.error);
+      };
     });
 
-    return this.dbPromise;
+    return sharedDbPromise;
   }
 }
 
@@ -690,7 +726,148 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
   }
 }
 
+function buildStoredFontRecord(
+  rawPath: string,
+  rawContent: Uint8Array,
+  meta?: ParsedFontMetadata,
+  updatedAt: number = Date.now()
+): StoredFontFile {
+  const cleanPath = sanitizeFontPath(rawPath) || rawPath.replace(/^\/+/, '');
+  const content = toUint8Array(rawContent);
+  const parsed = meta ?? parseFontMetadata(content, cleanPath);
+  const faces = parsed.faces.map((f) => ({
+    family: f.family,
+    style: f.style,
+    ...(f.altFamily ? { altFamily: f.altFamily } : {})
+  }));
+  return {
+    path: cleanPath,
+    content,
+    family: parsed.family,
+    style: parsed.style,
+    ...(parsed.altFamily ? { altFamily: parsed.altFamily } : {}),
+    faceCount: faces.length > 0 ? faces.length : 1,
+    faces,
+    size: content.byteLength,
+    updatedAt
+  };
+}
+
+function normalizeStoredFontRecord(raw: Partial<StoredFontFile> & { path: string }): StoredFontFile {
+  const bytes = toUint8Array(raw.content);
+  const parsed =
+    raw.family && raw.style
+      ? null
+      : parseFontMetadata(bytes, raw.path);
+  const faces = Array.isArray(raw.faces) && raw.faces.length > 0
+    ? raw.faces
+    : parsed?.faces.map((f) => ({
+        family: f.family,
+        style: f.style,
+        ...(f.altFamily ? { altFamily: f.altFamily } : {})
+      }));
+  return {
+    path: sanitizeFontPath(raw.path) || raw.path.replace(/^\/+/, ''),
+    content: bytes,
+    family: raw.family || parsed?.family || raw.path,
+    style: raw.style || parsed?.style || 'Regular',
+    ...(raw.altFamily || parsed?.altFamily ? { altFamily: raw.altFamily || parsed?.altFamily } : {}),
+    faceCount: raw.faceCount || (faces ? faces.length : 1),
+    ...(faces ? { faces } : {}),
+    size: typeof raw.size === 'number' ? raw.size : bytes.byteLength,
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now()
+  };
+}
+
+class FontStorage extends StorageBase {
+  public async saveFont(
+    path: string,
+    content: Uint8Array,
+    meta?: ParsedFontMetadata
+  ): Promise<StoredFontFile> {
+    const db = await this.getDB();
+    const entry = buildStoredFontRecord(path, content, meta);
+
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_FONTS, 'readwrite');
+      const store = tx.objectStore(STORE_FONTS);
+      store.put(entry);
+      tx.oncomplete = () => resolve(entry);
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  public async saveFonts(
+    items: Array<{ path: string; content: Uint8Array; meta?: ParsedFontMetadata }>
+  ): Promise<void> {
+    if (items.length === 0) return;
+    const db = await this.getDB();
+    const now = Date.now();
+
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_FONTS, 'readwrite');
+      const store = tx.objectStore(STORE_FONTS);
+      for (const item of items) {
+        const entry = buildStoredFontRecord(item.path, item.content, item.meta, now);
+        if (entry.path) {
+          store.put(entry);
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  public async getAllFonts(): Promise<Record<string, Uint8Array>> {
+    const list = await this.getList();
+    const map: Record<string, Uint8Array> = {};
+    for (const item of list) {
+      if (item.path && item.content.byteLength > 0) {
+        map[item.path] = item.content;
+      }
+    }
+    return map;
+  }
+
+  public async getList(): Promise<StoredFontFile[]> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_FONTS, 'readonly');
+      const store = tx.objectStore(STORE_FONTS);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const rawList = (req.result as Array<Partial<StoredFontFile> & { path?: string }>) || [];
+        const list = rawList
+          .filter((item): item is Partial<StoredFontFile> & { path: string } => Boolean(item?.path))
+          .map((item) => normalizeStoredFontRecord(item));
+        list.sort((a, b) => {
+          const fam = a.family.localeCompare(b.family, undefined, { sensitivity: 'base' });
+          if (fam !== 0) return fam;
+          const sty = a.style.localeCompare(b.style, undefined, { sensitivity: 'base' });
+          if (sty !== 0) return sty;
+          return a.path.localeCompare(b.path, undefined, { sensitivity: 'base' });
+        });
+        resolve(list);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  public async deleteFont(path: string): Promise<void> {
+    const db = await this.getDB();
+    const cleanPath = sanitizeFontPath(path) || path.replace(/^\/+/, '');
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_FONTS, 'readwrite');
+      const store = tx.objectStore(STORE_FONTS);
+      store.delete(cleanPath);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+}
+
 export type StoredLibraryFile = StoredFile;
 export const libraryStorage = new LibraryStorage();
+export const fontStorage = new FontStorage();
 export const projectStorage = new ProjectStorage();
 export const savedProjectsStorage = new SavedProjectsStorage();

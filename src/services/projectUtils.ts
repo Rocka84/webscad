@@ -1,12 +1,14 @@
 import { OpenScadPresetJson } from '../components/Customizer';
+import { isFontFile } from './fontUtils';
 
+export { isFontFile };
 export type ProjectFileContent = string | Uint8Array;
 
 /**
  * Checks whether a project file should be stored and mounted losslessly as raw binary bytes
  */
 export function isBinaryProjectFile(relPath: string): boolean {
-  return /\.(stl|3mf|amf|off|obj|png)$/i.test(relPath);
+  return /\.(stl|3mf|amf|off|obj|png|ttf|otf|ttc)$/i.test(relPath);
 }
 
 /**
@@ -44,7 +46,7 @@ export function isSupportedProjectFile(relPath: string): boolean {
     return false;
   }
 
-  return /\.(scad|json|svg|dxf|txt|dat|csv|off|stl|3mf|amf|obj)$/i.test(normalized);
+  return /\.(scad|json|svg|dxf|txt|dat|csv|off|stl|3mf|amf|obj|ttf|otf|ttc)$/i.test(normalized);
 }
 
 /**

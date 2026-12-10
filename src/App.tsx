@@ -18,12 +18,14 @@ import { useAnimationPlayer } from './hooks/useAnimationPlayer';
 import { CachedAnimationFrame, detectAnimationUsage } from './services/animationUtils';
 import {
   libraryStorage,
+  fontStorage,
   projectStorage,
   savedProjectsStorage,
   ProjectMeta,
   ProjectStorageType,
   SavedProjectKind
 } from './services/libraryStorage';
+import { isFontFile, parseFontMetadata } from './services/fontUtils';
 import {
   libraryResolver,
   extractMissingIncludesFromLog
@@ -102,6 +104,7 @@ export function App() {
   const [projectFiles, setProjectFiles] = useState<Record<string, ProjectFileContent>>({});
   const [code, setCode] = useState(TEMPLATES[0].code);
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
+  const [installedFonts, setInstalledFonts] = useState<Record<string, Uint8Array>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
   const [offText, setOffText] = useState<string | null>(null);
   const [highlightStl, setHighlightStl] = useState<ArrayBuffer | null>(null);
@@ -129,6 +132,7 @@ export function App() {
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
   const [isProjectsHubOpen, setIsProjectsHubOpen] = useState(false);
   const [isLibrariesOpen, setIsLibrariesOpen] = useState(false);
+  const [librariesModalTab, setLibrariesModalTab] = useState<'libraries' | 'fonts'>('libraries');
   const [isDriveSettingsOpen, setIsDriveSettingsOpen] = useState(false);
   const [moveTargetProject, setMoveTargetProject] = useState<ProjectListItem | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
@@ -208,6 +212,23 @@ export function App() {
     }
   }, []);
 
+  const refreshFonts = useCallback(async () => {
+    try {
+      const fonts = await fontStorage.getAllFonts();
+      setInstalledFonts(fonts);
+      openscadService.setFonts(fonts);
+      return fonts;
+    } catch (e) {
+      console.error('Failed to load fonts from IndexedDB:', e);
+      return {};
+    }
+  }, []);
+
+  const openLibrariesModal = useCallback((tab: 'libraries' | 'fonts' = 'libraries') => {
+    setLibrariesModalTab(tab);
+    setIsLibrariesOpen(true);
+  }, []);
+
   const refreshProjectsList = useCallback(async (discoverDrive = false) => {
     if (discoverDrive) setIsDiscoveringDrive(true);
     try {
@@ -268,6 +289,7 @@ export function App() {
     activeFilePath,
     projectFiles,
     installedLibraries,
+    installedFonts,
     activeParamValues,
     isWasmReady,
     viewportRef,
@@ -710,12 +732,15 @@ export function App() {
   useEffect(() => {
     async function initStorage() {
       try {
-        const [libs, initialProjects, legacyFiles] = await Promise.all([
+        const [libs, fonts, initialProjects, legacyFiles] = await Promise.all([
           libraryStorage.getAllFiles(),
+          fontStorage.getAllFonts(),
           projectRepository.listAllProjects({ discoverDrive: false }),
           projectStorage.getAllFiles()
         ]);
         setInstalledLibraries(libs);
+        setInstalledFonts(fonts);
+        openscadService.setFonts(fonts);
 
         const savedCode =
           localStorage.getItem('webscad_current_code') ||
@@ -1378,6 +1403,18 @@ export function App() {
       handleRender(nextCode, mergedFiles, installedLibraries, firstAddedScad, {});
       extractParamsForFile(nextCode, mergedFiles, installedLibraries, firstAddedScad);
       showToast(`"${firstAddedScad}" zum Projekt hinzugefügt`);
+      return;
+    }
+
+    if (addedKeys.length === 1 && isFontFile(addedKeys[0])) {
+      const addedFontBytes = addedMap[addedKeys[0]];
+      if (addedFontBytes instanceof Uint8Array) {
+        const meta = parseFontMetadata(addedFontBytes, addedKeys[0]);
+        showToast(`"${addedKeys[0]}" als Schrift ("${meta.family}") hinzugefügt`);
+      } else {
+        showToast(`"${addedKeys[0]}" zum Projekt hinzugefügt`);
+      }
+      handleRender(code, mergedFiles, installedLibraries, activeFilePath, activeParamValues);
       return;
     }
 
@@ -2071,7 +2108,7 @@ export function App() {
       <input
         ref={addFilesInputRef}
         type="file"
-        accept=".scad,.json,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.txt,text/plain"
+        accept=".scad,.json,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.txt,.ttf,.otf,.ttc,text/plain"
         multiple
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -2086,7 +2123,7 @@ export function App() {
       <input
         ref={newProjectFileInputRef}
         type="file"
-        accept=".scad,.json,.zip,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,application/zip,text/plain"
+        accept=".scad,.json,.zip,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.ttf,.otf,.ttc,application/zip,text/plain"
         multiple
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -2132,7 +2169,7 @@ export function App() {
         <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-sm border-2 border-dashed border-amber-400 flex flex-col items-center justify-center gap-3 p-6 pointer-events-none">
           <UploadCloud className="w-16 h-16 text-amber-400 animate-bounce" />
           <div className="text-lg font-bold text-slate-100">
-            .scad, .stl, .zip oder Ordner hier ablegen
+            .scad, .stl, .ttf/.otf, .zip oder Ordner hier ablegen
           </div>
           <div className="text-xs text-slate-400">
             Assets werden zum aktiven Projekt hinzugefügt; Archive/Ordner legen ein Projekt an
@@ -2177,7 +2214,8 @@ export function App() {
             refreshProjectsList(true);
           }
         }}
-        onOpenLibraries={() => setIsLibrariesOpen(true)}
+        onOpenLibraries={() => openLibrariesModal('libraries')}
+        onOpenFonts={() => openLibrariesModal('fonts')}
         onExportProjectZip={() => handleExportProjectZip(null)}
         onExportSTL={handleExportSTL}
         onExport3MF={handleExport3MF}
@@ -2259,7 +2297,7 @@ export function App() {
             )}
             <button
               type="button"
-              onClick={() => setIsLibrariesOpen(true)}
+              onClick={() => openLibrariesModal('libraries')}
               className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px]"
             >
               Verwalten
@@ -2301,6 +2339,8 @@ export function App() {
               refreshProjectsList(true);
             }
           }}
+          onOpenFonts={() => openLibrariesModal('fonts')}
+          installedFontsCount={Object.keys(installedFonts).length}
           onSyncNow={() => handleSyncProject(activeProjectId)}
           onExportProjectZip={() => handleExportProjectZip(null)}
           onMoveProject={() => {
@@ -2594,7 +2634,8 @@ export function App() {
         onDuplicateProject={handleDuplicateProject}
         onDeleteProject={handleDeleteProject}
         onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
-        onOpenLibraries={() => setIsLibrariesOpen(true)}
+        onOpenLibraries={() => openLibrariesModal('libraries')}
+        onOpenFonts={() => openLibrariesModal('fonts')}
       />
 
       {/* Move Storage Modal */}
@@ -2640,14 +2681,21 @@ export function App() {
         onResolve={handleResolveConflicts}
       />
 
-      {/* Dynamic Libraries Manager Dialog */}
+      {/* Dynamic Libraries & Fonts Manager Dialog */}
       <LibrariesModal
         isOpen={isLibrariesOpen}
+        initialTab={librariesModalTab}
+        projectFiles={projectFiles}
         onClose={() => setIsLibrariesOpen(false)}
         onLibrariesChanged={async () => {
           const libs = await refreshLibraries();
           handleRender(code, projectFiles, libs, activeFilePath, activeParamValues);
           extractParamsForFile(code, projectFiles, libs, activeFilePath);
+        }}
+        onFontsChanged={async () => {
+          await refreshFonts();
+          handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
+          extractParamsForFile(code, projectFiles, installedLibraries, activeFilePath);
         }}
       />
     </div>

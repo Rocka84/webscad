@@ -58,6 +58,7 @@ class OpenSCADService {
     }
   >();
   private readyListeners = new Set<ReadyListener>();
+  private userFonts: Record<string, Uint8Array> = {};
 
   constructor() {
     this.initWorker();
@@ -138,9 +139,22 @@ class OpenSCADService {
       this.worker.onerror = (err) => {
         console.error('Worker error:', err);
       };
+
+      if (Object.keys(this.userFonts).length > 0) {
+        this.worker.postMessage({ type: 'set-fonts', fonts: this.userFonts });
+      }
     } catch (e) {
       console.error('Failed to create OpenSCAD worker:', e);
     }
+  }
+
+  public setFonts(fonts: Record<string, Uint8Array>): void {
+    this.userFonts = fonts;
+    if (!this.worker) {
+      this.initWorker();
+      return;
+    }
+    this.worker.postMessage({ type: 'set-fonts', fonts });
   }
 
   public onReady(fn: ReadyListener): () => void {
@@ -162,7 +176,8 @@ class OpenSCADService {
     mainPath?: string,
     parameterValues?: Record<string, string>,
     mode: RenderMode = 'render',
-    animationTime?: number
+    animationTime?: number,
+    fonts?: Record<string, Uint8Array>
   ): Promise<CompileResult> {
     if (!this.worker) {
       this.initWorker();
@@ -182,6 +197,7 @@ class OpenSCADService {
         mode,
         files,
         libraries,
+        fonts,
         mainPath,
         parameterValues,
         animationTime
@@ -193,7 +209,8 @@ class OpenSCADService {
     code: string,
     files?: Record<string, string | Uint8Array>,
     libraries?: Record<string, string>,
-    mainPath?: string
+    mainPath?: string,
+    fonts?: Record<string, Uint8Array>
   ): Promise<ExtractParamsResult> {
     if (!this.worker) {
       this.initWorker();
@@ -210,6 +227,7 @@ class OpenSCADService {
         code,
         files,
         libraries,
+        fonts,
         mainPath
       });
     });

@@ -5,6 +5,7 @@
 // colored OFF output, and Preview (F5: $preview=true + #/% modifiers) vs Render (F6: $preview=false).
 
 import { extractCsgDebugScad } from '../services/csgModifiers';
+import { BUILTIN_FONT_FILES, isFontFile, sanitizeFontPath } from '../services/fontUtils';
 
 export type RenderMode = 'preview' | 'render';
 
@@ -35,6 +36,7 @@ interface CompileRequest {
   mode?: RenderMode;
   files?: Record<string, string | Uint8Array>;
   libraries?: Record<string, string>;
+  fonts?: Record<string, Uint8Array>;
   mainPath?: string;
   parameterValues?: Record<string, string>;
   animationTime?: number;
@@ -46,7 +48,13 @@ interface ExtractParamsRequest {
   code: string;
   files?: Record<string, string | Uint8Array>;
   libraries?: Record<string, string>;
+  fonts?: Record<string, Uint8Array>;
   mainPath?: string;
+}
+
+interface SetFontsRequest {
+  type: 'set-fonts';
+  fonts?: Record<string, Uint8Array>;
 }
 
 interface CompileSuccess {
@@ -83,9 +91,25 @@ interface WorkerReady {
   type: 'ready';
 }
 
+const FONTCONFIG_XML = `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>/fonts/project</dir>
+  <dir>/fonts/user</dir>
+  <dir>/fonts/builtin</dir>
+  <cachedir>/tmp/fontconfig</cachedir>
+  <alias>
+    <family>sans-serif</family>
+    <prefer><family>Liberation Sans</family></prefer>
+  </alias>
+</fontconfig>
+`;
+
 let compiledModule: WebAssembly.Module | null = null;
 let factoryFn: any = null;
 let initPromise: Promise<void> | null = null;
+let bundledFonts: Array<{ name: string; bytes: Uint8Array }> = [];
+let cachedUserFonts: Record<string, Uint8Array> = {};
 
 async function ensureInitialized(): Promise<void> {
   if (compiledModule && factoryFn) return;
@@ -94,6 +118,21 @@ async function ensureInitialized(): Promise<void> {
   initPromise = (async () => {
     const rawBase = import.meta.env.BASE_URL || '/';
     const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+
+    // Start preloading bundled LiberationSans fallback fonts in parallel with WASM init
+    const fontsPromise = Promise.all(
+      BUILTIN_FONT_FILES.map(async (name) => {
+        try {
+          const fontUrl = new URL(`${basePath}openscad/fonts/${name}`, self.location.origin).href;
+          const res = await fetch(fontUrl);
+          if (!res.ok) return null;
+          const buf = await res.arrayBuffer();
+          return { name: name as string, bytes: new Uint8Array(buf) };
+        } catch {
+          return null;
+        }
+      })
+    );
 
     // 1. Fetch and compile WASM binary (once)
     const wasmUrl = new URL(`${basePath}openscad/openscad.wasm`, self.location.origin).href;
@@ -110,6 +149,9 @@ async function ensureInitialized(): Promise<void> {
     const mod = await import(/* @vite-ignore */ importUrl);
     factoryFn = mod.default || mod;
 
+    const loadedFonts = await fontsPromise;
+    bundledFonts = loadedFonts.filter((item) => item !== null);
+
     (self as unknown as Worker).postMessage({ type: 'ready' } as WorkerReady);
   })();
 
@@ -122,14 +164,23 @@ function copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
+function toUint8Array(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return null;
+}
+
 /**
- * Recursively creates all parent directories for a path in Emscripten FS
+ * Recursively creates every segment of a directory path in Emscripten FS
  */
-function ensureDirectory(fs: any, fullPath: string) {
-  const parts = fullPath.split('/').filter(Boolean);
+function ensureDirPath(fs: any, dirPath: string) {
+  const parts = dirPath.split('/').filter(Boolean);
   let current = '';
-  for (let i = 0; i < parts.length - 1; i++) {
-    current += '/' + parts[i];
+  for (const part of parts) {
+    current += '/' + part;
     try {
       fs.mkdir(current);
     } catch (e: any) {
@@ -137,6 +188,16 @@ function ensureDirectory(fs: any, fullPath: string) {
         // Ignored
       }
     }
+  }
+}
+
+/**
+ * Recursively creates all parent directories for a path in Emscripten FS
+ */
+function ensureDirectory(fs: any, fullPath: string) {
+  const parts = fullPath.split('/').filter(Boolean);
+  if (parts.length > 1) {
+    ensureDirPath(fs, '/' + parts.slice(0, -1).join('/'));
   }
 }
 
@@ -150,7 +211,7 @@ function safeWriteFile(fs: any, filePath: string, content: string | Uint8Array) 
 }
 
 /**
- * Creates a fresh Emscripten OpenSCAD instance and mounts libraries, project files, and main input
+ * Creates a fresh Emscripten OpenSCAD instance and mounts fonts, libraries, project files, and main input
  */
 async function createMountedInstance(
   libraries: Record<string, string> | undefined,
@@ -160,7 +221,8 @@ async function createMountedInstance(
   id: string,
   onStdout: (text: string) => void,
   onStderr: (text: string) => void,
-  parameterValues?: Record<string, string>
+  parameterValues?: Record<string, string>,
+  userFontsOverride?: Record<string, Uint8Array>
 ) {
   await ensureInitialized();
 
@@ -178,6 +240,28 @@ async function createMountedInstance(
 
   const fs = instance.FS;
 
+  // 0. Mount Fontconfig configuration, bundled Liberation Sans, and global user fonts
+  ensureDirPath(fs, '/fonts/project');
+  ensureDirPath(fs, '/fonts/user');
+  ensureDirPath(fs, '/fonts/builtin');
+  ensureDirPath(fs, '/tmp/fontconfig');
+  safeWriteFile(fs, '/fonts/fonts.conf', FONTCONFIG_XML);
+
+  for (const f of bundledFonts) {
+    safeWriteFile(fs, `/fonts/builtin/${f.name}`, f.bytes);
+  }
+
+  const effectiveUserFonts = userFontsOverride ?? cachedUserFonts;
+  if (effectiveUserFonts) {
+    for (const [rawPath, rawBytes] of Object.entries(effectiveUserFonts)) {
+      const clean = sanitizeFontPath(rawPath);
+      const bytes = toUint8Array(rawBytes);
+      if (clean && bytes && bytes.byteLength > 0) {
+        safeWriteFile(fs, `/fonts/user/${clean}`, bytes);
+      }
+    }
+  }
+
   // 1. Mount persistent / cached libraries
   if (libraries) {
     for (const [libPath, libContent] of Object.entries(libraries)) {
@@ -187,9 +271,17 @@ async function createMountedInstance(
   }
 
   // 2. Mount project files (with their exact relative paths, e.g. /parts/xyz.scad)
+  // and mirror project fonts into /fonts/project/ so Fontconfig finds them automatically
   if (files) {
     for (const [relPath, fileContent] of Object.entries(files)) {
       safeWriteFile(fs, `/${relPath}`, fileContent);
+      if (isFontFile(relPath)) {
+        const cleanFontRel = sanitizeFontPath(relPath);
+        const bytes = toUint8Array(fileContent);
+        if (cleanFontRel && bytes && bytes.byteLength > 0) {
+          safeWriteFile(fs, `/fonts/project/${cleanFontRel}`, bytes);
+        }
+      }
     }
   }
 
@@ -243,7 +335,8 @@ async function compileSnippetToStl(
   files: Record<string, string | Uint8Array> | undefined,
   baseDir: string,
   id: string,
-  animationTime?: number
+  animationTime?: number,
+  userFontsOverride?: Record<string, Uint8Array>
 ): Promise<ArrayBuffer | null> {
   if (!scadSnippet.trim()) return null;
   try {
@@ -259,7 +352,9 @@ async function compileSnippetToStl(
       runtimeSnippet,
       id,
       () => {},
-      () => {}
+      () => {},
+      undefined,
+      userFontsOverride
     );
     const outPath = `/debug_${id}.stl`;
     const rc = instance.callMain([
@@ -277,12 +372,27 @@ async function compileSnippetToStl(
   }
 }
 
-self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) => {
+self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | SetFontsRequest>) => {
   const data = e.data;
   if (!data) return;
 
+  if (data.type === 'set-fonts') {
+    const nextFonts: Record<string, Uint8Array> = {};
+    if (data.fonts) {
+      for (const [rawPath, rawBytes] of Object.entries(data.fonts)) {
+        const clean = sanitizeFontPath(rawPath);
+        const bytes = toUint8Array(rawBytes);
+        if (clean && bytes && bytes.byteLength > 0) {
+          nextFonts[clean] = bytes;
+        }
+      }
+    }
+    cachedUserFonts = nextFonts;
+    return;
+  }
+
   if (data.type === 'extract-params') {
-    const { id, code, files, libraries, mainPath } = data;
+    const { id, code, files, libraries, fonts, mainPath } = data;
     let capturedStdout = '';
     let capturedStderr = '';
 
@@ -298,7 +408,9 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
         },
         (text) => {
           capturedStderr += text + '\n';
-        }
+        },
+        undefined,
+        fonts
       );
 
       const paramOutPath = `/params_${id}.param`;
@@ -345,6 +457,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
     mode = 'render',
     files,
     libraries,
+    fonts,
     mainPath,
     parameterValues,
     animationTime
@@ -380,7 +493,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
           (text) => {
             capturedStderr += text + '\n';
           },
-          parameterValues
+          parameterValues,
+          fonts
         );
 
         const csgPath = `/tree_${id}.csg`;
@@ -436,7 +550,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
             files,
             baseDir,
             `${id}_hl`,
-            animationTime
+            animationTime,
+            fonts
           );
         }
         if (extracted.hasBackground) {
@@ -446,7 +561,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
             files,
             baseDir,
             `${id}_bg`,
-            animationTime
+            animationTime,
+            fonts
           );
         }
       }
@@ -497,7 +613,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest>) 
       (text) => {
         capturedStderr += text + '\n';
       },
-      parameterValues
+      parameterValues,
+      fonts
     );
 
     if (format === '3mf') {

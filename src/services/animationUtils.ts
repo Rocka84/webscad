@@ -172,6 +172,7 @@ export function computeAnimationCacheKey(params: {
   activeFilePath: string;
   files: Record<string, string | Uint8Array>;
   libraries: Record<string, string>;
+  fonts?: Record<string, Uint8Array>;
   parameterValues: Record<string, string>;
   steps: number;
   loopMode: AnimationLoopMode;
@@ -210,6 +211,18 @@ export function computeAnimationCacheKey(params: {
   const libKeys = Object.keys(params.libraries).sort();
   for (const k of libKeys) {
     feed(`l:${k}:${params.libraries[k].length}:${params.libraries[k].slice(0, 64)}`);
+  }
+
+  if (params.fonts) {
+    const fontKeys = Object.keys(params.fonts).sort();
+    for (const k of fontKeys) {
+      feed(`font:${k}`);
+      const fontBytes = params.fonts[k];
+      if (fontBytes instanceof Uint8Array) {
+        h1 = fnv1aUpdateBytes(h1, fontBytes);
+        h2 = fnv1aUpdateBytes(h2, fontBytes);
+      }
+    }
   }
 
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;

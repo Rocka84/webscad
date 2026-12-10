@@ -27,7 +27,8 @@ import {
   CheckCircle2,
   Check,
   SplitSquareVertical,
-  SplitSquareHorizontal
+  SplitSquareHorizontal,
+  Type
 } from 'lucide-react';
 import { ProjectMeta } from '../services/libraryStorage';
 import { ProjectFileContent, fileContentToString, getFileByteLength } from '../services/projectUtils';
@@ -53,6 +54,8 @@ interface ProjectSidebarProps {
   onDownloadFile: (relPath: string) => void;
   onAddFilesClick: () => void;
   onOpenProjectsHub: () => void;
+  onOpenFonts?: () => void;
+  installedFontsCount?: number;
   onSyncNow: () => void;
   onExportProjectZip: () => void;
   onMoveProject: () => void;
@@ -81,6 +84,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onDownloadFile,
   onAddFilesClick,
   onOpenProjectsHub,
+  onOpenFonts,
+  installedFontsCount = 0,
   onSyncNow,
   onExportProjectZip,
   onMoveProject,
@@ -340,7 +345,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     }
 
     const canInsertImport =
-      !isActive && (node.isScad || /\.(stl|3mf|amf|off|obj|svg|dxf|png)$/i.test(node.path));
+      !isActive &&
+      (node.isScad || node.isFont || /\.(stl|3mf|amf|off|obj|svg|dxf|png)$/i.test(node.path));
 
     return (
       <div key={`file:${node.path}`} className="group">
@@ -373,6 +379,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               />
             ) : node.isJson ? (
               <Sliders className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+            ) : node.isFont ? (
+              <Type className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             ) : node.isBinary ? (
               <Box className="w-3.5 h-3.5 text-blue-400 shrink-0" />
             ) : (
@@ -395,13 +403,18 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   />
                 )}
               </div>
-              {(node.profileCount > 0 || node.isBinary) && (
-                <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
+              {(node.profileCount > 0 || node.isBinary || (node.isFont && node.fontFamily)) && (
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono truncate">
                   {node.profileCount > 0 && (
                     <span className="text-purple-300">{node.profileCount} Profile</span>
                   )}
+                  {node.isFont && node.fontFamily && (
+                    <span className="text-emerald-300 truncate">{node.fontFamily}</span>
+                  )}
                   {node.isBinary && (
-                    <span>{formatSize(getFileByteLength(projectFiles[node.path] || ''))}</span>
+                    <span className="shrink-0">
+                      {formatSize(getFileByteLength(projectFiles[node.path] || ''))}
+                    </span>
                   )}
                 </div>
               )}
@@ -422,6 +435,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 title={
                   node.isScad
                     ? `include <${node.path}> in Editor einfügen`
+                    : node.isFont
+                    ? `use <${node.path}> in Editor einfügen`
                     : `import("${node.path}"); in Editor einfügen`
                 }
                 className="w-7 h-7 rounded-lg hover:bg-cyan-500/20 text-slate-400 hover:text-cyan-300 flex items-center justify-center transition-colors"
@@ -570,7 +585,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             <button
               type="button"
               onClick={onAddFilesClick}
-              title="Dateien (.scad, .stl, .json) in dieses Projekt laden"
+              title="Dateien (.scad, .stl, .json, .ttf/.otf) in dieses Projekt laden"
               className="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/70 text-xs font-medium flex items-center justify-center gap-1 transition-colors shrink-0"
             >
               <Upload className="w-3.5 h-3.5 text-cyan-400" />
@@ -698,6 +713,27 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               </button>
             </div>
           </div>
+
+          {onOpenFonts && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenFonts();
+                closeOnMobile();
+              }}
+              className="w-full h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center justify-between transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                <Type className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Schriftarten</span>
+              </span>
+              {installedFontsCount > 0 && (
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  {installedFontsCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
