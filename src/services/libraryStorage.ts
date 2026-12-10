@@ -1,6 +1,7 @@
 // IndexedDB persistent storage for libraries, fonts, and multi-file projects
 import { ProjectFileContent, countScadFiles, pickDefaultScadPath } from './projectUtils';
 import { ParsedFontMetadata, parseFontMetadata, sanitizeFontPath } from './fontUtils';
+import { computeWorkingTreeChanges } from './gitUtils';
 
 export interface StoredFile {
   path: string; // e.g., "Chamfers-for-OpenSCAD/Chamfer.scad" or "parts/arm.scad"
@@ -23,16 +24,67 @@ export interface StoredFontFile {
 }
 
 const DB_NAME = 'webscad_db';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const STORE_LIBRARIES = 'libraries';
 const STORE_FONTS = 'fonts';
 const STORE_PROJECT_FILES = 'project_files';
 const STORE_SAVED_PROJECTS = 'saved_projects';
 const STORE_SAVED_PROJECT_DATA = 'saved_project_data';
+const STORE_GITHUB_PROJECT_STATE = 'github_project_state';
 
-export type SavedProjectKind = 'folder' | 'zip' | 'file' | 'blank' | 'template';
-export type ProjectStorageType = 'browser' | 'gdrive';
+export type SavedProjectKind = 'folder' | 'zip' | 'file' | 'blank' | 'template' | 'github';
+export type ProjectStorageType = 'browser' | 'gdrive' | 'github';
 export type ProjectSyncStatus = 'local' | 'synced' | 'dirty' | 'syncing' | 'conflict' | 'error';
+
+export type GitHubRemoteState = 'unknown' | 'up-to-date' | 'behind' | 'diverged' | 'empty';
+
+export interface GitHubProjectMeta {
+  owner: string;
+  repo: string;
+  branch: string;
+  subPath?: string;
+  isPrivate?: boolean;
+  htmlUrl?: string;
+  baseCommitSha: string;
+  baseTreeSha: string;
+  remoteHeadSha?: string;
+  remoteBehindBy?: number;
+  remoteState: GitHubRemoteState;
+  uncommittedCount: number;
+  unpushedCount: number;
+  dirtyPaths?: string[];
+  addedPaths?: string[];
+  deletedPaths?: string[];
+  lastCheckedAt?: number;
+  lastPushedAt?: number;
+  canPush?: boolean;
+  upstreamOwner?: string;
+  upstreamRepo?: string;
+}
+
+export interface GitHubLocalCommitChange {
+  path: string;
+  action: 'add' | 'modify' | 'delete';
+  content?: ProjectFileContent;
+  blobSha?: string;
+}
+
+export interface GitHubLocalCommit {
+  id: string;
+  message: string;
+  createdAt: number;
+  changes: GitHubLocalCommitChange[];
+  snapshotShas: Record<string, string>;
+}
+
+export interface GitHubProjectStateRecord {
+  id: string;
+  headFiles: Record<string, ProjectFileContent>;
+  headShas: Record<string, string>;
+  remoteBaseFiles: Record<string, ProjectFileContent>;
+  remoteBaseShas: Record<string, string>;
+  unpushedCommits: GitHubLocalCommit[];
+}
 
 export interface DriveFileRef {
   fileId: string;
@@ -56,6 +108,10 @@ export interface SavedProjectMeta {
   driveRootFolderId?: string;
   driveFileMap?: Record<string, DriveFileRef>;
   driveSubfolderMap?: Record<string, string>;
+
+  // GitHub metadata (only populated when storageType === 'github')
+  github?: GitHubProjectMeta;
+
   dirtyPaths?: string[];
   deletedPaths?: string[];
   syncStatus?: ProjectSyncStatus;
@@ -65,23 +121,81 @@ export interface SavedProjectMeta {
 
 export type ProjectMeta = SavedProjectMeta;
 
+function dedupeStrings(items?: string[]): string[] {
+  return items ? Array.from(new Set(items)) : [];
+}
+
 /**
- * Normalizes legacy v3 or partial project metadata records to the v4 schema.
+ * Recomputes GitHub working-tree dirty/added/deleted counts and sync status against `headShas`.
+ */
+export function syncGitHubMetaFromWorkingTree(
+  meta: SavedProjectMeta,
+  files: Record<string, ProjectFileContent>,
+  gitState?: GitHubProjectStateRecord | null
+): SavedProjectMeta {
+  if (meta.storageType !== 'github' || !meta.github) return meta;
+  const diff = computeWorkingTreeChanges(files, gitState?.headShas || {});
+  const unpushedCount = gitState?.unpushedCommits
+    ? gitState.unpushedCommits.length
+    : meta.github.unpushedCount || 0;
+  const uncommittedCount = diff.changes.length;
+  const nextRemoteState = meta.github.remoteState || 'unknown';
+
+  const nextSyncStatus: ProjectSyncStatus =
+    meta.syncStatus === 'conflict' || nextRemoteState === 'diverged'
+      ? 'conflict'
+      : uncommittedCount > 0 || unpushedCount > 0
+      ? 'dirty'
+      : 'synced';
+
+  return {
+    ...meta,
+    dirtyPaths: diff.dirtyPaths,
+    deletedPaths: diff.deletedPaths,
+    syncStatus: nextSyncStatus,
+    github: {
+      ...meta.github,
+      uncommittedCount,
+      unpushedCount,
+      dirtyPaths: diff.modifiedPaths,
+      addedPaths: diff.addedPaths,
+      deletedPaths: diff.deletedPaths
+    }
+  };
+}
+
+/**
+ * Normalizes legacy v3/v4/v5 or partial project metadata records to the v6 schema.
  */
 export function normalizeProjectMeta(
   raw: Partial<SavedProjectMeta> & { id: string; name: string }
 ): SavedProjectMeta {
-  const storageType: ProjectStorageType = raw.storageType === 'gdrive' ? 'gdrive' : 'browser';
+  const storageType: ProjectStorageType =
+    raw.storageType === 'gdrive'
+      ? 'gdrive'
+      : raw.storageType === 'github'
+      ? 'github'
+      : 'browser';
   const now = Date.now();
   const updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : raw.createdAt || now;
   const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : updatedAt;
   const validStatuses: ProjectSyncStatus[] = ['local', 'synced', 'dirty', 'syncing', 'conflict', 'error'];
+
+  let defaultSyncStatus: ProjectSyncStatus = 'local';
+  if (storageType === 'gdrive') {
+    defaultSyncStatus = 'synced';
+  } else if (storageType === 'github') {
+    if (raw.github?.remoteState === 'diverged') {
+      defaultSyncStatus = 'conflict';
+    } else if ((raw.github?.uncommittedCount || 0) > 0 || (raw.github?.unpushedCount || 0) > 0) {
+      defaultSyncStatus = 'dirty';
+    } else {
+      defaultSyncStatus = 'synced';
+    }
+  }
+
   const syncStatus: ProjectSyncStatus =
-    raw.syncStatus && validStatuses.includes(raw.syncStatus)
-      ? raw.syncStatus
-      : storageType === 'gdrive'
-      ? 'synced'
-      : 'local';
+    raw.syncStatus && validStatuses.includes(raw.syncStatus) ? raw.syncStatus : defaultSyncStatus;
 
   const normalized: SavedProjectMeta = {
     id: raw.id,
@@ -101,13 +215,50 @@ export function normalizeProjectMeta(
     if (raw.driveRootFolderId) normalized.driveRootFolderId = raw.driveRootFolderId;
     if (raw.driveFileMap) normalized.driveFileMap = raw.driveFileMap;
     if (raw.driveSubfolderMap) normalized.driveSubfolderMap = raw.driveSubfolderMap;
-    if (raw.dirtyPaths) normalized.dirtyPaths = Array.from(new Set(raw.dirtyPaths));
-    if (raw.deletedPaths) normalized.deletedPaths = Array.from(new Set(raw.deletedPaths));
+    if (raw.dirtyPaths) normalized.dirtyPaths = dedupeStrings(raw.dirtyPaths);
+    if (raw.deletedPaths) normalized.deletedPaths = dedupeStrings(raw.deletedPaths);
+    if (typeof raw.lastSyncedAt === 'number') normalized.lastSyncedAt = raw.lastSyncedAt;
+    if (raw.lastSyncError) normalized.lastSyncError = raw.lastSyncError;
+  } else if (storageType === 'github') {
+    if (raw.github) {
+      const gh = raw.github;
+      normalized.github = {
+        owner: gh.owner,
+        repo: gh.repo,
+        branch: gh.branch,
+        ...(gh.subPath ? { subPath: gh.subPath } : {}),
+        ...(gh.isPrivate !== undefined ? { isPrivate: gh.isPrivate } : {}),
+        ...(gh.htmlUrl ? { htmlUrl: gh.htmlUrl } : {}),
+        baseCommitSha: gh.baseCommitSha || '',
+        baseTreeSha: gh.baseTreeSha || '',
+        ...(gh.remoteHeadSha ? { remoteHeadSha: gh.remoteHeadSha } : {}),
+        ...(typeof gh.remoteBehindBy === 'number' ? { remoteBehindBy: gh.remoteBehindBy } : {}),
+        remoteState: gh.remoteState || 'unknown',
+        uncommittedCount: typeof gh.uncommittedCount === 'number' ? gh.uncommittedCount : 0,
+        unpushedCount: typeof gh.unpushedCount === 'number' ? gh.unpushedCount : 0,
+        ...(gh.dirtyPaths ? { dirtyPaths: dedupeStrings(gh.dirtyPaths) } : {}),
+        ...(gh.addedPaths ? { addedPaths: dedupeStrings(gh.addedPaths) } : {}),
+        ...(gh.deletedPaths ? { deletedPaths: dedupeStrings(gh.deletedPaths) } : {}),
+        ...(typeof gh.lastCheckedAt === 'number' ? { lastCheckedAt: gh.lastCheckedAt } : {}),
+        ...(typeof gh.lastPushedAt === 'number' ? { lastPushedAt: gh.lastPushedAt } : {}),
+        ...(typeof gh.canPush === 'boolean' ? { canPush: gh.canPush } : {}),
+        ...(gh.upstreamOwner ? { upstreamOwner: gh.upstreamOwner } : {}),
+        ...(gh.upstreamRepo ? { upstreamRepo: gh.upstreamRepo } : {})
+      };
+    }
+    if (raw.dirtyPaths) normalized.dirtyPaths = dedupeStrings(raw.dirtyPaths);
+    if (raw.deletedPaths) normalized.deletedPaths = dedupeStrings(raw.deletedPaths);
     if (typeof raw.lastSyncedAt === 'number') normalized.lastSyncedAt = raw.lastSyncedAt;
     if (raw.lastSyncError) normalized.lastSyncError = raw.lastSyncError;
   }
 
   return normalized;
+}
+
+export interface GitHubProjectStateStoreLike {
+  get(projectId: string): Promise<GitHubProjectStateRecord | null>;
+  save(record: GitHubProjectStateRecord): Promise<void>;
+  delete(projectId: string): Promise<void>;
 }
 
 export interface SavedProjectsStoreLike {
@@ -181,6 +332,9 @@ class StorageBase {
         }
         if (!db.objectStoreNames.contains(STORE_SAVED_PROJECT_DATA)) {
           db.createObjectStore(STORE_SAVED_PROJECT_DATA, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_GITHUB_PROJECT_STATE)) {
+          db.createObjectStore(STORE_GITHUB_PROJECT_STATE, { keyPath: 'id' });
         }
       };
 
@@ -485,24 +639,31 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
     projectId: string,
     mutator: (
       meta: SavedProjectMeta,
-      files: Record<string, ProjectFileContent>
+      files: Record<string, ProjectFileContent>,
+      gitState: GitHubProjectStateRecord | null
     ) => { meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null
   ): Promise<{ meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
+      const tx = db.transaction(
+        [STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA, STORE_GITHUB_PROJECT_STATE],
+        'readwrite'
+      );
       const metaStore = tx.objectStore(STORE_SAVED_PROJECTS);
       const dataStore = tx.objectStore(STORE_SAVED_PROJECT_DATA);
+      const gitStore = tx.objectStore(STORE_GITHUB_PROJECT_STATE);
 
       const metaReq = metaStore.get(projectId);
       const dataReq = dataStore.get(projectId);
+      const gitReq = gitStore.get(projectId);
 
       let metaReady = false;
       let dataReady = false;
+      let gitReady = false;
       let result: { meta: SavedProjectMeta; files: Record<string, ProjectFileContent> } | null = null;
 
       const tryApply = () => {
-        if (!metaReady || !dataReady) return;
+        if (!metaReady || !dataReady || !gitReady) return;
         const rawMeta = metaReq.result as
           | (Partial<SavedProjectMeta> & { id: string; name: string })
           | undefined;
@@ -513,7 +674,8 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
         }
         const currentMeta = normalizeProjectMeta(rawMeta);
         const currentFiles: Record<string, ProjectFileContent> = { ...(data.files || {}) };
-        const mutated = mutator(currentMeta, currentFiles);
+        const currentGitState = (gitReq.result as GitHubProjectStateRecord | undefined) || null;
+        const mutated = mutator(currentMeta, currentFiles, currentGitState);
         if (!mutated) {
           result = null;
           return;
@@ -536,6 +698,10 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
         dataReady = true;
         tryApply();
       };
+      gitReq.onsuccess = () => {
+        gitReady = true;
+        tryApply();
+      };
 
       tx.oncomplete = () => resolve(result);
       tx.onerror = () => reject(tx.error);
@@ -553,14 +719,14 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
       .map(([rawPath, content]) => [rawPath.replace(/^\/+/, ''), content] as const)
       .filter(([cleanPath]) => cleanPath.length > 0);
 
-    const updated = await this.mutateProject(projectId, (meta, nextFiles) => {
+    const updated = await this.mutateProject(projectId, (meta, nextFiles, gitState) => {
       const touchedPaths: string[] = [];
       for (const [cleanPath, content] of normalizedEntries) {
         nextFiles[cleanPath] = content;
         touchedPaths.push(cleanPath);
       }
 
-      const nextMeta: SavedProjectMeta = {
+      let nextMeta: SavedProjectMeta = {
         ...meta,
         updatedAt: Date.now()
       };
@@ -570,6 +736,8 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
         nextMeta.dirtyPaths = Array.from(new Set([...(meta.dirtyPaths || []), ...touchedPaths]));
         nextMeta.deletedPaths = (meta.deletedPaths || []).filter((p) => !touchedSet.has(p));
         nextMeta.syncStatus = meta.syncStatus === 'conflict' ? 'conflict' : 'dirty';
+      } else if (meta.storageType === 'github' && touchedPaths.length > 0) {
+        nextMeta = syncGitHubMetaFromWorkingTree(nextMeta, nextFiles, gitState);
       }
 
       return { meta: nextMeta, files: nextFiles };
@@ -599,7 +767,7 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
     const cleanPath = relPath.replace(/^\/+/, '');
     if (!cleanPath) return null;
 
-    return this.mutateProject(projectId, (meta, nextFiles) => {
+    return this.mutateProject(projectId, (meta, nextFiles, gitState) => {
       if (nextFiles[cleanPath] === undefined) {
         return { meta, files: nextFiles };
       }
@@ -609,7 +777,7 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
       const nextActive =
         meta.activeFilePath === cleanPath ? pickDefaultScadPath(nextFiles) : meta.activeFilePath;
 
-      const nextMeta: SavedProjectMeta = {
+      let nextMeta: SavedProjectMeta = {
         ...meta,
         activeFilePath: nextActive,
         updatedAt: Date.now()
@@ -627,6 +795,8 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
             : (nextMeta.dirtyPaths.length > 0 || (nextMeta.deletedPaths?.length || 0) > 0)
             ? 'dirty'
             : meta.syncStatus || 'synced';
+      } else if (meta.storageType === 'github') {
+        nextMeta = syncGitHubMetaFromWorkingTree(nextMeta, nextFiles, gitState);
       }
 
       return { meta: nextMeta, files: nextFiles };
@@ -645,14 +815,14 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
     const cleanNew = newPath.replace(/^\/+/, '');
     if (!cleanOld || !cleanNew || cleanOld === cleanNew) return null;
 
-    return this.mutateProject(projectId, (meta, nextFiles) => {
+    return this.mutateProject(projectId, (meta, nextFiles, gitState) => {
       const content = nextFiles[cleanOld];
       if (content === undefined) return null;
 
       delete nextFiles[cleanOld];
       nextFiles[cleanNew] = content;
 
-      const nextMeta: SavedProjectMeta = {
+      let nextMeta: SavedProjectMeta = {
         ...meta,
         activeFilePath: meta.activeFilePath === cleanOld ? cleanNew : meta.activeFilePath,
         updatedAt: Date.now()
@@ -668,6 +838,8 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
         nextMeta.dirtyPaths = Array.from(nextDirty);
         nextMeta.deletedPaths = Array.from(nextDeleted);
         nextMeta.syncStatus = meta.syncStatus === 'conflict' ? 'conflict' : 'dirty';
+      } else if (meta.storageType === 'github') {
+        nextMeta = syncGitHubMetaFromWorkingTree(nextMeta, nextFiles, gitState);
       }
 
       return { meta: nextMeta, files: nextFiles };
@@ -711,15 +883,65 @@ class SavedProjectsStorage extends StorageBase implements SavedProjectsStoreLike
   }
 
   /**
-   * Deletes a saved project and all of its stored files
+   * Deletes a saved project and all of its stored files and GitHub sync state
    */
   public async deleteProject(projectId: string): Promise<void> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA], 'readwrite');
+      const tx = db.transaction(
+        [STORE_SAVED_PROJECTS, STORE_SAVED_PROJECT_DATA, STORE_GITHUB_PROJECT_STATE],
+        'readwrite'
+      );
       tx.objectStore(STORE_SAVED_PROJECTS).delete(projectId);
       tx.objectStore(STORE_SAVED_PROJECT_DATA).delete(projectId);
+      tx.objectStore(STORE_GITHUB_PROJECT_STATE).delete(projectId);
 
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+}
+
+class GitHubProjectStateStorage extends StorageBase implements GitHubProjectStateStoreLike {
+  public async get(projectId: string): Promise<GitHubProjectStateRecord | null> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_GITHUB_PROJECT_STATE, 'readonly');
+      const req = tx.objectStore(STORE_GITHUB_PROJECT_STATE).get(projectId);
+      req.onsuccess = () => {
+        const raw = req.result as GitHubProjectStateRecord | undefined;
+        if (!raw) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          id: raw.id,
+          headFiles: raw.headFiles || {},
+          headShas: raw.headShas || {},
+          remoteBaseFiles: raw.remoteBaseFiles || {},
+          remoteBaseShas: raw.remoteBaseShas || {},
+          unpushedCommits: Array.isArray(raw.unpushedCommits) ? raw.unpushedCommits : []
+        });
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  public async save(record: GitHubProjectStateRecord): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_GITHUB_PROJECT_STATE, 'readwrite');
+      tx.objectStore(STORE_GITHUB_PROJECT_STATE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  public async delete(projectId: string): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_GITHUB_PROJECT_STATE, 'readwrite');
+      tx.objectStore(STORE_GITHUB_PROJECT_STATE).delete(projectId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -871,3 +1093,4 @@ export const libraryStorage = new LibraryStorage();
 export const fontStorage = new FontStorage();
 export const projectStorage = new ProjectStorage();
 export const savedProjectsStorage = new SavedProjectsStorage();
+export const githubProjectStateStorage = new GitHubProjectStateStorage();

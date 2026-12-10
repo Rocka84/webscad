@@ -13,8 +13,12 @@ import {
   RefreshCw,
   Archive,
   AlertTriangle,
-  ChevronDown
+  ChevronDown,
+  GitBranch,
+  CheckCircle2,
+  ArrowDown
 } from 'lucide-react';
+import { GitHubIcon } from './GitHubIcon';
 import { ProjectMeta } from '../services/libraryStorage';
 import { RenderMode } from '../services/openscad';
 
@@ -25,6 +29,11 @@ interface HeaderProps {
   onToggleSidebar: () => void;
   isSyncing: boolean;
   onSyncNow: () => void;
+  gitUncommittedCount?: number;
+  gitUnpushedCount?: number;
+  gitHasWriteAccess?: boolean;
+  otherUnsyncedGitHubCount?: number;
+  onOpenGitHubSync?: () => void;
   isRendering: boolean;
   isWasmReady: boolean;
   lastRenderMode?: RenderMode;
@@ -50,6 +59,11 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleSidebar,
   isSyncing,
   onSyncNow,
+  gitUncommittedCount,
+  gitUnpushedCount,
+  gitHasWriteAccess = true,
+  otherUnsyncedGitHubCount = 0,
+  onOpenGitHubSync,
   isRendering,
   isWasmReady,
   lastRenderMode,
@@ -70,7 +84,48 @@ export const Header: React.FC<HeaderProps> = ({
   const [showExportMenu, setShowExportMenu] = React.useState(false);
 
   const isGDrive = activeProjectMeta?.storageType === 'gdrive';
+  const isGitHub = activeProjectMeta?.storageType === 'github';
   const syncStatus = isSyncing ? 'syncing' : activeProjectMeta?.syncStatus || 'local';
+
+  const ghMeta = activeProjectMeta?.github;
+  const ghBranch = ghMeta?.branch || 'main';
+  const ghUncommitted =
+    gitUncommittedCount !== undefined ? gitUncommittedCount : ghMeta?.uncommittedCount || 0;
+  const ghUnpushed =
+    gitUnpushedCount !== undefined ? gitUnpushedCount : ghMeta?.unpushedCount || 0;
+  const ghTotalDirty = ghUncommitted + ghUnpushed;
+  const ghRemoteBehind = ghMeta?.remoteState === 'behind';
+  const ghRemoteBehindBy = ghMeta?.remoteBehindBy || 1;
+  const ghIsConflict = syncStatus === 'conflict' || ghMeta?.remoteState === 'diverged';
+  const ghIsError = syncStatus === 'error';
+
+  let gitStatusLabel = 'Synchron';
+  let gitStatusColor = 'text-emerald-300';
+  if (isSyncing) {
+    gitStatusLabel = 'GitHub…';
+    gitStatusColor = 'text-amber-300';
+  } else if (ghIsConflict) {
+    gitStatusLabel = 'Konflikt!';
+    gitStatusColor = 'text-red-400';
+  } else if (ghIsError) {
+    gitStatusLabel = 'Sync-Fehler';
+    gitStatusColor = 'text-red-400';
+  } else if (ghTotalDirty > 0 && !gitHasWriteAccess) {
+    gitStatusLabel = `Nur Lesen (${ghTotalDirty})`;
+    gitStatusColor = 'text-amber-300';
+  } else if (ghUncommitted > 0 && ghUnpushed > 0) {
+    gitStatusLabel = `${ghUncommitted} geändert, ↑${ghUnpushed}`;
+    gitStatusColor = 'text-amber-300';
+  } else if (ghUncommitted > 0) {
+    gitStatusLabel = `${ghUncommitted} geändert`;
+    gitStatusColor = 'text-amber-300';
+  } else if (ghUnpushed > 0) {
+    gitStatusLabel = `↑${ghUnpushed} Push offen`;
+    gitStatusColor = 'text-orange-300';
+  } else if (ghRemoteBehind) {
+    gitStatusLabel = `↓${ghRemoteBehindBy} Pull`;
+    gitStatusColor = 'text-cyan-300';
+  }
 
   return (
     <header className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 bg-slate-900 border-b border-slate-800 shrink-0 select-none">
@@ -102,6 +157,8 @@ export const Header: React.FC<HeaderProps> = ({
           >
             {isGDrive ? (
               <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            ) : isGitHub ? (
+              <GitHubIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             ) : (
               <HardDrive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             )}
@@ -155,12 +212,62 @@ export const Header: React.FC<HeaderProps> = ({
                 </span>
               </>
             )}
+            {isGitHub && (
+              <>
+                <span className="text-slate-600 text-[10px]">•</span>
+                <span className={`text-[10px] font-mono truncate ${gitStatusColor}`}>
+                  {ghBranch} • {gitStatusLabel}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>
 
       {/* Right: Primary IDE Actions */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Manual GitHub Sync / Commit / Push Button */}
+        {isGitHub && onOpenGitHubSync && (
+          <button
+            type="button"
+            onClick={onOpenGitHubSync}
+            title={`GitHub (${ghMeta?.owner}/${ghMeta?.repo} @ ${ghBranch}) — ${gitStatusLabel}${
+              !gitHasWriteAccess ? ' • Nur Lesen (Browser/Drive/Fork verfügbar)' : ''
+            }`}
+            className={`h-9 px-2 rounded-xl transition-all active:scale-95 relative flex items-center justify-center gap-1 border text-xs font-mono ${
+              ghIsConflict || ghIsError
+                ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                : ghTotalDirty > 0
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                : ghRemoteBehind
+                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+            }`}
+          >
+            {isSyncing ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : ghIsConflict || ghIsError ? (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            ) : ghTotalDirty > 0 ? (
+              <GitBranch className="w-3.5 h-3.5 shrink-0" />
+            ) : ghRemoteBehind ? (
+              <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            )}
+            {ghTotalDirty > 0 ? (
+              <span className="font-bold text-[11px]">{ghTotalDirty}</span>
+            ) : ghRemoteBehind ? (
+              <span className="font-bold text-[11px]">↓{ghRemoteBehindBy}</span>
+            ) : (
+              <span className="hidden lg:inline text-[11px]">Git</span>
+            )}
+            {ghTotalDirty > 0 && !isSyncing && (
+              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400" />
+            )}
+          </button>
+        )}
+
         {/* Manual Drive Sync Button (only when active project is in Google Drive) */}
         {isGDrive && (
           <button
@@ -197,11 +304,18 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           onClick={onOpenProjectsHub}
-          title="Projekt-Hub (Projekte anlegen, exportieren & verschieben)"
-          className="w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95 transition-all flex items-center justify-center gap-1.5 text-xs font-medium"
+          title={
+            otherUnsyncedGitHubCount > 0
+              ? `Projekt-Hub (${otherUnsyncedGitHubCount} weitere GitHub-Projekte noch nicht gepusht)`
+              : 'Projekt-Hub (Projekte anlegen, exportieren & verschieben)'
+          }
+          className="w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95 transition-all relative flex items-center justify-center gap-1.5 text-xs font-medium"
         >
           <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
           <span className="hidden md:inline">Projekte</span>
+          {otherUnsyncedGitHubCount > 0 && (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
+          )}
         </button>
 
         {/* Dynamic Libraries Manager */}

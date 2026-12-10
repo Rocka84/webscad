@@ -46,7 +46,7 @@ export function isSupportedProjectFile(relPath: string): boolean {
     return false;
   }
 
-  return /\.(scad|json|svg|dxf|txt|dat|csv|off|stl|3mf|amf|obj|ttf|otf|ttc)$/i.test(normalized);
+  return /\.(scad|json|svg|dxf|txt|dat|csv|off|stl|3mf|amf|obj|png|ttf|otf|ttc)$/i.test(normalized);
 }
 
 /**

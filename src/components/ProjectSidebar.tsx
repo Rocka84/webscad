@@ -25,9 +25,15 @@ import {
   AlertTriangle,
   CheckCircle2,
   Check,
-  Type
+  Type,
+  GitBranch,
+  GitCommitHorizontal,
+  Link2,
+  RotateCcw
 } from 'lucide-react';
+import { GitHubIcon } from './GitHubIcon';
 import { ProjectMeta } from '../services/libraryStorage';
+import { WorkingTreeDiff } from '../services/gitUtils';
 import { ProjectFileContent, fileContentToString, getFileByteLength } from '../services/projectUtils';
 import {
   FileTreeNode,
@@ -42,6 +48,8 @@ interface ProjectSidebarProps {
   projectFiles: Record<string, ProjectFileContent>;
   activeFilePath: string;
   isSyncing: boolean;
+  gitWorkingDiff?: WorkingTreeDiff | null;
+  gitUnpushedCount?: number;
   onSelectFile: (path: string) => void;
   onImportPresetFile: (path: string, content: string) => void;
   onInsertImportSnippet: (relPath: string) => void;
@@ -53,6 +61,9 @@ interface ProjectSidebarProps {
   onOpenProjectsHub: () => void;
   onSyncNow: () => void;
   onMoveProject: () => void;
+  onOpenGitHubSync?: () => void;
+  onLinkGitHub?: () => void;
+  onRestoreGitFile?: (relPath: string) => void;
 }
 
 function formatSize(bytes: number): string {
@@ -67,6 +78,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   projectFiles,
   activeFilePath,
   isSyncing,
+  gitWorkingDiff,
+  gitUnpushedCount,
   onSelectFile,
   onImportPresetFile,
   onInsertImportSnippet,
@@ -77,7 +90,10 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onAddFilesClick,
   onOpenProjectsHub,
   onSyncNow,
-  onMoveProject
+  onMoveProject,
+  onOpenGitHubSync,
+  onLinkGitHub,
+  onRestoreGitFile
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [scadOnly, setScadOnly] = useState(false);
@@ -125,6 +141,24 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     collect(treeNodes);
     setExpandedFolders((prev) => new Set([...prev, ...allDirs]));
   }, [searchQuery, treeNodes]);
+
+  const isGitHub = projectMeta?.storageType === 'github';
+  const ghAddedSet = useMemo(
+    () => new Set(gitWorkingDiff ? gitWorkingDiff.addedPaths : projectMeta?.github?.addedPaths || []),
+    [gitWorkingDiff, projectMeta?.github?.addedPaths]
+  );
+  const ghModifiedSet = useMemo(
+    () =>
+      new Set(
+        gitWorkingDiff ? gitWorkingDiff.modifiedPaths : projectMeta?.github?.dirtyPaths || []
+      ),
+    [gitWorkingDiff, projectMeta?.github?.dirtyPaths]
+  );
+  const ghDeletedList = isGitHub
+    ? gitWorkingDiff
+      ? gitWorkingDiff.deletedPaths
+      : projectMeta?.github?.deletedPaths || []
+    : [];
 
   if (!isOpen) return null;
 
@@ -195,6 +229,53 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   };
 
   const renderSyncStatus = () => {
+    if (isGitHub && projectMeta?.github) {
+      const gh = projectMeta.github;
+      const uncommitted = gitWorkingDiff ? gitWorkingDiff.changes.length : gh.uncommittedCount || 0;
+      const unpushed = gitUnpushedCount !== undefined ? gitUnpushedCount : gh.unpushedCount || 0;
+      const isConflict = projectMeta.syncStatus === 'conflict' || gh.remoteState === 'diverged';
+      const isBehind = gh.remoteState === 'behind';
+
+      return (
+        <div className="flex items-center gap-1 flex-wrap min-w-0">
+          <span
+            title={`${gh.owner}/${gh.repo} (${gh.branch})`}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-medium max-w-full truncate"
+          >
+            <GitHubIcon className="w-3 h-3 shrink-0" />
+            <span className="truncate font-mono">
+              {gh.repo} @ {gh.branch}
+            </span>
+          </span>
+
+          {isConflict ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-300 text-[10px]">
+              <AlertTriangle className="w-2.5 h-2.5" />
+              <span>Konflikt</span>
+            </span>
+          ) : uncommitted > 0 || unpushed > 0 ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-mono">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+              <span>
+                {uncommitted > 0 ? `${uncommitted} geänd.` : ''}
+                {uncommitted > 0 && unpushed > 0 ? ' • ' : ''}
+                {unpushed > 0 ? `↑${unpushed}` : ''}
+              </span>
+            </span>
+          ) : isBehind ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 text-[10px] font-mono">
+              <span>↓{gh.remoteBehindBy || 1} Remote</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px]">
+              <CheckCircle2 className="w-2.5 h-2.5" />
+              <span>Synchron</span>
+            </span>
+          )}
+        </div>
+      );
+    }
+
     if (!isGDrive) {
       return (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-medium">
@@ -383,12 +464,26 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 >
                   {node.name}
                 </span>
-                {isDirty && (
+                {isGitHub && ghAddedSet.has(node.path) ? (
+                  <span
+                    title="Neue Datei (noch nicht committed)"
+                    className="text-[9px] font-mono font-bold px-1 rounded bg-emerald-500/20 text-emerald-300 shrink-0"
+                  >
+                    A
+                  </span>
+                ) : isGitHub && ghModifiedSet.has(node.path) ? (
+                  <span
+                    title="Geändert (noch nicht committed)"
+                    className="text-[9px] font-mono font-bold px-1 rounded bg-amber-500/20 text-amber-300 shrink-0"
+                  >
+                    M
+                  </span>
+                ) : !isGitHub && isDirty ? (
                   <span
                     title="Noch nicht zu Google Drive synchronisiert"
                     className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
                   />
-                )}
+                ) : null}
               </div>
               {(node.profileCount > 0 || node.isBinary || (node.isFont && node.fontFamily)) && (
                 <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono truncate">
@@ -541,18 +636,49 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                onMoveProject();
-                closeOnMobile();
-              }}
-              title="Speicherort wechseln (Browser ↔ Google Drive)"
-              className="flex-1 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <ArrowLeftRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="truncate">{isGDrive ? '→ Browser' : '→ Drive'}</span>
-            </button>
+            {isGitHub && onOpenGitHubSync ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenGitHubSync();
+                  closeOnMobile();
+                }}
+                title="Git-Änderungen ansehen, committen, pushen & pullen"
+                className="flex-1 h-8 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <GitCommitHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Commit &amp; Push</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onMoveProject();
+                    closeOnMobile();
+                  }}
+                  title="Speicherort wechseln (Browser ↔ Google Drive)"
+                  className="flex-1 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="truncate">{isGDrive ? '→ Browser' : '→ Drive'}</span>
+                </button>
+                {onLinkGitHub && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLinkGitHub();
+                      closeOnMobile();
+                    }}
+                    title="Dieses Projekt mit einem GitHub-Repository verknüpfen"
+                    className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-emerald-500/20 border border-slate-700/60 text-emerald-300 text-[11px] font-medium flex items-center justify-center gap-1 transition-colors shrink-0"
+                  >
+                    <Link2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>GitHub</span>
+                  </button>
+                )}
+              </>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -665,6 +791,40 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             </div>
           ) : (
             treeNodes.map((node) => renderNode(node, 0))
+          )}
+
+          {ghDeletedList.length > 0 && (
+            <div className="mt-3 pt-2 border-t border-slate-800/80 space-y-1">
+              <div className="px-2 text-[10px] font-mono uppercase tracking-wider text-red-300/90 flex items-center gap-1">
+                <GitBranch className="w-3 h-3" />
+                <span>Gelöscht (nicht committed)</span>
+              </div>
+              {ghDeletedList.map((delPath) => (
+                <div
+                  key={`deleted:${delPath}`}
+                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-red-500/10 border border-red-500/25 text-[11px]"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[9px] font-mono font-bold px-1 rounded bg-red-500/25 text-red-300 shrink-0">
+                      D
+                    </span>
+                    <span className="font-mono text-red-200/90 line-through truncate">
+                      {delPath}
+                    </span>
+                  </div>
+                  {onRestoreGitFile && (
+                    <button
+                      type="button"
+                      onClick={() => onRestoreGitFile(delPath)}
+                      title={`„${delPath}“ wiederherstellen`}
+                      className="w-6 h-6 rounded hover:bg-red-500/20 text-red-300 flex items-center justify-center shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </aside>

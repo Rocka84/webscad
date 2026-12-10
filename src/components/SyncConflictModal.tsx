@@ -1,11 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { X, AlertTriangle, HardDrive, Cloud, Copy, Loader2 } from 'lucide-react';
-import { ConflictResolution, SyncConflictItem } from '../services/projectRepository';
+import { ConflictResolution } from '../services/projectRepository';
+
+export interface SyncConflictDisplayItem {
+  path: string;
+  remoteModifiedTime?: string;
+  remoteDeleted?: boolean;
+  localDeleted?: boolean;
+}
 
 interface SyncConflictModalProps {
   isOpen: boolean;
   projectName: string;
-  conflicts: SyncConflictItem[];
+  conflicts: SyncConflictDisplayItem[];
+  remoteLabel?: string;
   onClose: () => void;
   onResolve: (resolutions: Record<string, ConflictResolution>) => Promise<void>;
 }
@@ -14,6 +22,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
   isOpen,
   projectName,
   conflicts,
+  remoteLabel = 'Google Drive',
   onClose,
   onResolve
 }) => {
@@ -70,13 +79,14 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
           <p className="text-slate-300 leading-relaxed">
-            Folgende Dateien wurden sowohl lokal als auch auf Google Drive geändert. Wähle pro Datei
-            aus, welche Version erhalten bleiben soll:
+            Folgende Dateien wurden sowohl lokal als auch auf {remoteLabel} geändert. Wähle pro
+            Datei aus, welche Version erhalten bleiben soll:
           </p>
 
           <div className="space-y-2.5">
             {conflicts.map((conflict) => {
               const selected = choices[conflict.path] || 'both';
+              const shortRemote = remoteLabel === 'GitHub' ? 'GitHub' : 'Drive';
               return (
                 <div
                   key={conflict.path}
@@ -86,11 +96,17 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
                     <span className="font-mono font-semibold text-amber-300 truncate">
                       {conflict.path}
                     </span>
-                    {conflict.remoteModifiedTime && (
+                    {conflict.remoteModifiedTime ? (
                       <span className="text-[10px] text-slate-500 font-mono shrink-0">
-                        Drive: {new Date(conflict.remoteModifiedTime).toLocaleString('de-DE')}
+                        {shortRemote}: {new Date(conflict.remoteModifiedTime).toLocaleString('de-DE')}
                       </span>
-                    )}
+                    ) : (conflict.remoteDeleted || conflict.localDeleted) ? (
+                      <span className="text-[10px] text-red-300 font-mono shrink-0">
+                        {conflict.remoteDeleted
+                          ? `${shortRemote}: gelöscht`
+                          : 'Lokal: gelöscht'}
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="grid grid-cols-3 gap-1.5">
@@ -104,7 +120,9 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
                       }`}
                     >
                       <HardDrive className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Lokal behalten</span>
+                      <span className="truncate">
+                        {conflict.localDeleted ? 'Lokal löschen' : 'Lokal behalten'}
+                      </span>
                     </button>
 
                     <button
@@ -117,7 +135,11 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
                       }`}
                     >
                       <Cloud className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Drive laden</span>
+                      <span className="truncate">
+                        {conflict.remoteDeleted
+                          ? `${shortRemote}: löschen`
+                          : `${shortRemote} laden`}
+                      </span>
                     </button>
 
                     <button

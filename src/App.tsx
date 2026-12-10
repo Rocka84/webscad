@@ -12,6 +12,9 @@ import { ProjectsHubModal } from './components/ProjectsHubModal';
 import { MoveProjectModal } from './components/MoveProjectModal';
 import { DriveSettingsModal } from './components/DriveSettingsModal';
 import { SyncConflictModal } from './components/SyncConflictModal';
+import { GitHubSettingsModal } from './components/GitHubSettingsModal';
+import { GitHubRepoModal } from './components/GitHubRepoModal';
+import { GitHubSyncModal } from './components/GitHubSyncModal';
 import { TEMPLATES, Template } from './data/templates';
 import { openscadService, OpenScadParamSchema, RenderMode } from './services/openscad';
 import { useAnimationPlayer } from './hooks/useAnimationPlayer';
@@ -25,10 +28,29 @@ import {
   fontStorage,
   projectStorage,
   savedProjectsStorage,
+  githubProjectStateStorage,
+  GitHubProjectStateRecord,
   ProjectMeta,
   ProjectStorageType,
   SavedProjectKind
 } from './services/libraryStorage';
+import {
+  GITHUB_CONFIG_STORAGE_KEY,
+  GITHUB_TOKEN_STORAGE_KEY,
+  GitHubAuthError,
+  GitHubAuthState,
+  githubClient
+} from './services/githubClient';
+import {
+  GitHubConflictItem,
+  GitHubPendingRemoteHead,
+  githubSyncService
+} from './services/githubSync';
+import {
+  ShaCache,
+  computeWorkingTreeChanges,
+  isGitHubProjectDirty
+} from './services/gitUtils';
 import { isFontFile, parseFontMetadata } from './services/fontUtils';
 import {
   libraryResolver,
@@ -80,7 +102,10 @@ import {
   Loader2,
   BookmarkCheck,
   FileCode,
-  Cloud
+  Cloud,
+  HardDrive,
+  GitFork,
+  AlertTriangle
 } from 'lucide-react';
 
 type ViewMode = 'split' | 'code' | '3d' | 'customizer';
@@ -141,7 +166,11 @@ export function App() {
   const [isProjectsHubOpen, setIsProjectsHubOpen] = useState(false);
   const [isLibrariesOpen, setIsLibrariesOpen] = useState(false);
   const [isDriveSettingsOpen, setIsDriveSettingsOpen] = useState(false);
-  const [moveTargetProject, setMoveTargetProject] = useState<ProjectListItem | null>(null);
+  const [moveTargetProject, setMoveTargetProject] = useState<{
+    project: ProjectListItem;
+    initialTarget?: 'browser' | 'gdrive';
+  } | null>(null);
+  const [dismissedReadOnlyBannerId, setDismissedReadOnlyBannerId] = useState<string | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -164,6 +193,25 @@ export function App() {
     items: SyncConflictItem[];
   } | null>(null);
 
+  // GitHub Sync state
+  const [githubAuth, setGithubAuth] = useState<GitHubAuthState>(() =>
+    githubClient.getAuthState()
+  );
+  const [activeGitHubState, setActiveGitHubState] = useState<GitHubProjectStateRecord | null>(null);
+  const [isGitHubBusy, setIsGitHubBusy] = useState(false);
+  const [isGitHubSettingsOpen, setIsGitHubSettingsOpen] = useState(false);
+  const [githubRepoModal, setGithubRepoModal] = useState<{
+    mode: 'import' | 'link';
+    project?: ProjectListItem | null;
+  } | null>(null);
+  const [isGitHubSyncOpen, setIsGitHubSyncOpen] = useState(false);
+  const [githubConflicts, setGithubConflicts] = useState<{
+    projectId: string;
+    projectName: string;
+    items: GitHubConflictItem[];
+    pendingRemoteHead: GitHubPendingRemoteHead;
+  } | null>(null);
+
   // Missing Include / Library state
   const [missingIncludes, setMissingIncludes] = useState<string[]>([]);
   const [isResolvingInclude, setIsResolvingInclude] = useState(false);
@@ -182,6 +230,8 @@ export function App() {
   const autoSyncDebounceRef = useRef<number | null>(null);
   const isRenderingRef = useRef(false);
   const pendingRenderRef = useRef<QueuedRender | null>(null);
+  const gitShaCacheRef = useRef<ShaCache>(new Map());
+  const lastGitRemoteCheckRef = useRef<Record<string, number>>({});
 
   const activeProjectIdRef = useRef(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
@@ -206,6 +256,80 @@ export function App() {
     parameterSets
   );
   const hasAnimationHint = useMemo(() => detectAnimationUsage(code), [code]);
+
+  // Live 0ms working-tree diff for active GitHub project (before IndexedDB debounce completes)
+  const activeGitWorkingDiff = useMemo(() => {
+    if (
+      activeProjectMeta?.storageType !== 'github' ||
+      !activeGitHubState ||
+      activeGitHubState.id !== activeProjectId
+    ) {
+      return null;
+    }
+    return computeWorkingTreeChanges(
+      projectFiles,
+      activeGitHubState.headShas,
+      gitShaCacheRef.current
+    );
+  }, [activeProjectMeta?.storageType, activeGitHubState, activeProjectId, projectFiles]);
+
+  const activeGitUncommittedCount =
+    activeProjectMeta?.storageType === 'github'
+      ? activeGitWorkingDiff
+        ? activeGitWorkingDiff.changes.length
+        : activeProjectMeta.github?.uncommittedCount || 0
+      : 0;
+
+  const activeGitUnpushedCount =
+    activeProjectMeta?.storageType === 'github'
+      ? activeGitHubState && activeGitHubState.id === activeProjectId
+        ? activeGitHubState.unpushedCommits.length
+        : activeProjectMeta.github?.unpushedCount || 0
+      : 0;
+
+  const otherUnsyncedGitHubCount = useMemo(() => {
+    return projectsList.filter(
+      (p) => p.id !== activeProjectId && isGitHubProjectDirty(p)
+    ).length;
+  }, [projectsList, activeProjectId]);
+
+  const hasAnyUnsyncedGitHub =
+    activeGitUncommittedCount > 0 || activeGitUnpushedCount > 0 || otherUnsyncedGitHubCount > 0;
+  const hasAnyUnsyncedGitHubRef = useRef(hasAnyUnsyncedGitHub);
+  hasAnyUnsyncedGitHubRef.current = hasAnyUnsyncedGitHub;
+
+  const activeGitHasWriteAccess =
+    activeProjectMeta?.storageType === 'github'
+      ? githubAuth.isSignedIn && activeProjectMeta.github?.canPush !== false
+      : true;
+  const activeGitIsOwnRepo = Boolean(
+    activeProjectMeta?.storageType === 'github' &&
+      githubAuth.user &&
+      activeProjectMeta.github?.owner.toLowerCase() === githubAuth.user.login.toLowerCase()
+  );
+  const showGitHubReadOnlyBanner = Boolean(
+    activeProjectMeta?.storageType === 'github' &&
+      (activeGitUncommittedCount > 0 || activeGitUnpushedCount > 0) &&
+      !activeGitHasWriteAccess &&
+      dismissedReadOnlyBannerId !== activeProjectId
+  );
+
+  useEffect(() => {
+    if (
+      dismissedReadOnlyBannerId &&
+      (activeProjectId !== dismissedReadOnlyBannerId ||
+        activeGitHasWriteAccess ||
+        (activeGitUncommittedCount === 0 && activeGitUnpushedCount === 0))
+    ) {
+      setDismissedReadOnlyBannerId(null);
+    }
+  }, [
+    dismissedReadOnlyBannerId,
+    activeProjectId,
+    activeGitHasWriteAccess,
+    activeGitUncommittedCount,
+    activeGitUnpushedCount
+  ]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -545,6 +669,8 @@ export function App() {
       }
     }
   }, [activeProjectId, activeFilePath, code]);
+  const flushPendingFileSaveRef = useRef(flushPendingFileSave);
+  flushPendingFileSaveRef.current = flushPendingFileSave;
 
   // Execute Google Drive 2-way sync or fast pushOnly sync
   const handleSyncProject = useCallback(
@@ -688,23 +814,104 @@ export function App() {
       if (e.key === 'webscad_gdrive_token' || e.key === 'webscad_gdrive_config' || e.key === null) {
         syncAuthFromBrowser();
       }
+      if (
+        e.key === GITHUB_CONFIG_STORAGE_KEY ||
+        e.key === GITHUB_TOKEN_STORAGE_KEY ||
+        e.key === null
+      ) {
+        setGithubAuth(githubClient.getAuthState());
+      }
     };
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         syncAuthFromBrowser();
+        setGithubAuth(githubClient.getAuthState());
+      } else if (document.visibilityState === 'hidden') {
+        void flushPendingFileSaveRef.current();
       }
     };
 
-    window.addEventListener('focus', syncAuthFromBrowser);
+    const onFocusSync = () => {
+      syncAuthFromBrowser();
+      setGithubAuth(githubClient.getAuthState());
+    };
+
+    window.addEventListener('focus', onFocusSync);
     window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('focus', syncAuthFromBrowser);
+      window.removeEventListener('focus', onFocusSync);
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [activeProjectMeta?.storageType, driveConfig.lastUserEmail, driveConfig.rootFolderId]);
+
+  // Warn user & allow blocking window close whenever ANY GitHub project has uncommitted/unpushed work
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!hasAnyUnsyncedGitHubRef.current) return;
+      void flushPendingFileSaveRef.current();
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
+
+  // Update document title to clearly highlight unsynced GitHub projects
+  useEffect(() => {
+    if (hasAnyUnsyncedGitHub) {
+      document.title = `● ${projectDisplayName} (nicht gepusht) — WebSCAD`;
+    } else {
+      document.title = `${projectDisplayName} — WebSCAD`;
+    }
+  }, [hasAnyUnsyncedGitHub, projectDisplayName]);
+
+  // Keep activeGitHubState synchronized with active GitHub project & perform rate-limited read-only status check
+  useEffect(() => {
+    let cancelled = false;
+    const meta = activeProjectMeta;
+    if (!meta || meta.storageType !== 'github') {
+      setActiveGitHubState(null);
+      return;
+    }
+
+    gitShaCacheRef.current.clear();
+    githubProjectStateStorage
+      .get(meta.id)
+      .then((rec) => {
+        if (!cancelled) setActiveGitHubState(rec);
+      })
+      .catch(() => {});
+
+    const maybeCheckRemote = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const now = Date.now();
+      const last = lastGitRemoteCheckRef.current[meta.id] || 0;
+      if (now - last < 60_000) return;
+      lastGitRemoteCheckRef.current[meta.id] = now;
+      githubSyncService
+        .checkRemoteStatus(meta.id)
+        .then((updatedMeta) => {
+          if (!cancelled && updatedMeta.id === activeProjectIdRef.current) {
+            setActiveProjectMeta(updatedMeta);
+            setProjectsList((prev) =>
+              prev.map((p) => (p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p))
+            );
+          }
+        })
+        .catch(() => {});
+    };
+
+    maybeCheckRemote();
+    const onFocusCheck = () => maybeCheckRemote();
+    window.addEventListener('focus', onFocusCheck);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocusCheck);
+    };
+  }, [activeProjectMeta?.id, activeProjectMeta?.storageType]);
 
   const handleQuickReconnectDrive = () => {
     const cfg = googleDriveClient.getConfig();
@@ -1905,6 +2112,435 @@ export function App() {
     showToast('Sync-Konflikte erfolgreich gelöst');
   };
 
+  // --- GitHub Sync Handlers (strictly manual commit & push) ---
+  const syncGitHubAuthOnError = (err: unknown) => {
+    if (err instanceof GitHubAuthError) {
+      setGithubAuth(githubClient.getAuthState());
+    }
+  };
+
+  const handleImportGitHubRepo = async (options: {
+    owner: string;
+    repo: string;
+    branch: string;
+    subPath?: string;
+    projectName?: string;
+    onProgress: (done: number, total: number, currentFile?: string) => void;
+  }) => {
+    animationPauseRef.current();
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.importRepoAsProject(options);
+      await refreshProjectsList(false);
+      setActiveGitHubState(res.gitState);
+      const applied = applyActivatedProject(res.meta, res.files);
+      showToast(
+        `GitHub-Repo „${res.meta.github?.owner}/${res.meta.github?.repo}“ importiert (${
+          Object.keys(res.files).length
+        } Dateien)`
+      );
+      handleRender(
+        applied.mainContent,
+        res.files,
+        installedLibraries,
+        applied.targetPath,
+        applied.nextParamValues
+      );
+      extractParamsForFile(
+        applied.mainContent,
+        res.files,
+        installedLibraries,
+        applied.targetPath
+      );
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleLinkGitHubProject = async (
+    sourceProj: ProjectListItem,
+    options: {
+      owner: string;
+      repo: string;
+      branch: string;
+      subPath?: string;
+      includeRemoteOnlyFiles: boolean;
+      keepCopy: boolean;
+      targetName?: string;
+      onProgress: (done: number, total: number, currentFile?: string) => void;
+    }
+  ) => {
+    animationPauseRef.current();
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.linkExistingProject(sourceProj.id, options);
+      await refreshProjectsList(false);
+      if (sourceProj.id === activeProjectId || options.keepCopy) {
+        setActiveGitHubState(res.gitState);
+        const applied = applyActivatedProject(
+          res.meta,
+          res.files,
+          sourceProj.id === activeProjectId ? activeFilePath : undefined
+        );
+        handleRender(
+          applied.mainContent,
+          res.files,
+          installedLibraries,
+          applied.targetPath,
+          applied.nextParamValues
+        );
+        extractParamsForFile(
+          applied.mainContent,
+          res.files,
+          installedLibraries,
+          applied.targetPath
+        );
+      }
+      showToast(
+        `Mit GitHub verknüpft: ${res.meta.github?.owner}/${res.meta.github?.repo} (noch nicht gepusht)`
+      );
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleCheckGitHubStatus = async (projectId: string) => {
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const updated = await githubSyncService.checkRemoteStatus(projectId);
+      if (updated.id === activeProjectIdRef.current) {
+        setActiveProjectMeta(updated);
+      }
+      await refreshProjectsList(false);
+      const state = updated.github?.remoteState;
+      if (state === 'behind') {
+        showToast(
+          `Auf GitHub liegen ${updated.github?.remoteBehindBy || 1} neue Commit(s) vor`
+        );
+      } else if (state === 'diverged') {
+        showToast('GitHub-Branch weicht ab — Pull erforderlich');
+      } else {
+        showToast('GitHub-Status aktualisiert');
+      }
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleCommitLocalGitHub = async (
+    projectId: string,
+    message: string,
+    paths: string[]
+  ) => {
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.commitLocalChanges(projectId, { message, paths });
+      if (projectId === activeProjectIdRef.current) {
+        setActiveGitHubState(res.gitState);
+        setActiveProjectMeta(res.meta);
+      }
+      await refreshProjectsList(false);
+      showToast('Lokal im Browser committed (noch nicht gepusht)');
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleCommitAndPushGitHub = async (
+    projectId: string,
+    message: string,
+    paths: string[],
+    onProgress?: (done: number, total: number, cur?: string) => void
+  ) => {
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.commitAndPush(projectId, {
+        message,
+        paths,
+        onProgress
+      });
+      if (projectId === activeProjectIdRef.current) {
+        setActiveGitHubState(res.gitState);
+        setActiveProjectMeta(res.meta);
+      }
+      await refreshProjectsList(false);
+      showToast('Committed & zu GitHub gepusht');
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      const latestState = await githubProjectStateStorage.get(projectId).catch(() => null);
+      if (projectId === activeProjectIdRef.current && latestState) {
+        setActiveGitHubState(latestState);
+      }
+      await refreshProjectsList(false);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handlePushGitHub = async (
+    projectId: string,
+    onProgress?: (done: number, total: number, cur?: string) => void
+  ) => {
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.pushCommits(projectId, { onProgress });
+      if (projectId === activeProjectIdRef.current) {
+        setActiveGitHubState(res.gitState);
+        setActiveProjectMeta(res.meta);
+      }
+      await refreshProjectsList(false);
+      showToast(
+        res.pushedCommitCount === 1
+          ? '1 Commit zu GitHub gepusht'
+          : `${res.pushedCommitCount} Commits zu GitHub gepusht`
+      );
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      await refreshProjectsList(false);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleUndoLastGitHubCommit = async (projectId: string) => {
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.undoLastLocalCommit(projectId);
+      if (projectId === activeProjectIdRef.current) {
+        setActiveGitHubState(res.gitState);
+        setActiveProjectMeta(res.meta);
+      }
+      await refreshProjectsList(false);
+      showToast('Letzten lokalen Commit zurückgenommen');
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleDiscardGitHubPaths = async (projectId: string, paths: string[]) => {
+    animationPauseRef.current();
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.discardLocalChanges(projectId, paths);
+      await refreshProjectsList(false);
+      if (projectId === activeProjectIdRef.current) {
+        setActiveProjectMeta(res.meta);
+        setProjectFiles(res.files);
+        const targetPath =
+          res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
+        if (targetPath && res.files[targetPath] !== undefined) {
+          const nextCode = fileContentToString(res.files[targetPath]);
+          setActiveFilePath(targetPath);
+          setCode(nextCode);
+          handleRender(nextCode, res.files, installedLibraries, targetPath, activeParamValues);
+          extractParamsForFile(nextCode, res.files, installedLibraries, targetPath);
+        }
+      }
+      showToast(
+        paths.length === 1 ? `„${paths[0]}“ zurückgesetzt` : `${paths.length} Dateien zurückgesetzt`
+      );
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handlePullGitHub = async (
+    projectId: string,
+    onProgress?: (done: number, total: number, cur?: string) => void
+  ) => {
+    animationPauseRef.current();
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.pullFromRemote(projectId, { onProgress });
+      if (projectId === activeProjectIdRef.current) {
+        setActiveGitHubState(res.gitState);
+        setActiveProjectMeta(res.meta);
+      }
+      await refreshProjectsList(false);
+
+      if (res.conflicts.length > 0 && res.pendingRemoteHead) {
+        setIsGitHubSyncOpen(false);
+        setGithubConflicts({
+          projectId,
+          projectName: res.meta.name,
+          items: res.conflicts,
+          pendingRemoteHead: res.pendingRemoteHead
+        });
+        showToast(
+          `Pull-Konflikt in ${res.conflicts.length} ${
+            res.conflicts.length === 1 ? 'Datei' : 'Dateien'
+          } erkannt`
+        );
+        return;
+      }
+
+      if (res.pulledCount > 0 || res.deletedLocalCount > 0) {
+        if (projectId === activeProjectIdRef.current) {
+          setProjectFiles(res.files);
+          const targetPath =
+            res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
+          if (targetPath && res.files[targetPath] !== undefined) {
+            const nextCode = fileContentToString(res.files[targetPath]);
+            setActiveFilePath(targetPath);
+            setCode(nextCode);
+            handleRender(nextCode, res.files, installedLibraries, targetPath, activeParamValues);
+            extractParamsForFile(nextCode, res.files, installedLibraries, targetPath);
+          }
+        }
+        showToast(
+          `GitHub Pull abgeschlossen (${res.pulledCount} geladen, ${res.deletedLocalCount} entfernt)`
+        );
+      } else {
+        showToast('Repository ist auf dem neuesten Stand');
+      }
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      await refreshProjectsList(false);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleResolveGitHubConflicts = async (
+    resolutions: Record<string, ConflictResolution>
+  ) => {
+    if (!githubConflicts) return;
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.resolveGitHubConflicts(
+        githubConflicts.projectId,
+        resolutions,
+        githubConflicts.items,
+        githubConflicts.pendingRemoteHead
+      );
+      await refreshProjectsList(false);
+      if (res.meta.id === activeProjectIdRef.current) {
+        setActiveGitHubState(res.gitState);
+        setActiveProjectMeta(res.meta);
+        setProjectFiles(res.files);
+        const targetPath =
+          res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
+        if (targetPath && res.files[targetPath] !== undefined) {
+          const nextCode = fileContentToString(res.files[targetPath]);
+          setActiveFilePath(targetPath);
+          setCode(nextCode);
+          handleRender(nextCode, res.files, installedLibraries, targetPath, activeParamValues);
+          extractParamsForFile(nextCode, res.files, installedLibraries, targetPath);
+        }
+      }
+      setGithubConflicts(null);
+      showToast('GitHub-Konflikte gelöst (noch nicht gepusht)');
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleUnlinkGitHub = async (projectId: string) => {
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.unlinkGitHubProject(projectId);
+      if (projectId === activeProjectIdRef.current) {
+        setActiveGitHubState(null);
+        setActiveProjectMeta(res.meta);
+        setProjectFiles(res.files);
+      }
+      await refreshProjectsList(false);
+      showToast('GitHub-Verknüpfung getrennt (lokale Dateien erhalten)');
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleForkActiveGitHubRepo = async (
+    projectId: string,
+    onProgress?: (stageText: string) => void
+  ) => {
+    await flushPendingFileSave();
+    setIsGitHubBusy(true);
+    try {
+      const res = await githubSyncService.forkProjectToOwnAccount(projectId, { onProgress });
+      if (projectId === activeProjectIdRef.current) {
+        setActiveGitHubState(res.gitState);
+        setActiveProjectMeta(res.meta);
+      }
+      await refreshProjectsList(false);
+      showToast(
+        res.divergedFromUpstream
+          ? `Fork „${res.forkRepo.fullName}“ angelegt (Abgleich per Pull empfohlen)`
+          : `Fork „${res.forkRepo.fullName}“ angelegt — du kannst deine Änderungen jetzt pushen!`
+      );
+    } catch (err) {
+      syncGitHubAuthOnError(err);
+      throw err;
+    } finally {
+      setIsGitHubBusy(false);
+    }
+  };
+
+  const handleOpenGitHubLinkForProject = async (item: ProjectListItem) => {
+    if (!item.isRemoteOnly) {
+      setGithubRepoModal({ mode: 'link', project: item });
+      return;
+    }
+    setLoadingProjectId(item.id);
+    setHubTransferMessage(`Lade "${item.name}" aus Google Drive…`);
+    try {
+      const loaded = await projectRepository.openProject(item, (done, total, cur) => {
+        setHubTransferMessage(`Lade aus Drive (${done}/${total}): ${cur || ''}`);
+      });
+      if (!loaded) {
+        showToast('Projekt konnte nicht geladen werden.');
+        return;
+      }
+      await refreshProjectsList(false);
+      setGithubRepoModal({
+        mode: 'link',
+        project: { ...loaded.meta, isRemoteOnly: false }
+      });
+    } catch (err: unknown) {
+      if (err instanceof DriveAuthError) {
+        setDriveAuth(googleDriveClient.getAuthState());
+        setDriveAuthExpiredNotice(true);
+      }
+      alert(`Fehler beim Laden: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingProjectId(null);
+      setHubTransferMessage(null);
+    }
+  };
+
+  const handleOpenGitHubSyncForProject = async (item: ProjectListItem) => {
+    if (item.id !== activeProjectId) {
+      await handleOpenProjectFromHub(item);
+    }
+    setIsGitHubSyncOpen(true);
+  };
+
   // Global keyboard shortcuts (Ctrl/Cmd+S save, Ctrl/Cmd+O Hub, F5 Preview, F6 Full Render, F7 STL Export)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1914,6 +2550,8 @@ export function App() {
           const meta = activeProjectMetaRef.current;
           if (meta?.storageType === 'gdrive' && googleDriveClient.isSignedIn() && navigator.onLine) {
             handleSyncProject(meta.id, { pushOnly: true }).catch(() => {});
+          } else if (meta?.storageType === 'github') {
+            showToast('Lokal im Browser gespeichert (noch nicht committed)');
           } else {
             showToast('Projekt lokal gespeichert');
           }
@@ -2255,8 +2893,13 @@ export function App() {
         projectFilesCount={Object.keys(projectFiles).length}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
-        isSyncing={isSyncing}
+        isSyncing={isSyncing || isGitHubBusy}
         onSyncNow={() => handleSyncProject(activeProjectId)}
+        gitUncommittedCount={activeGitUncommittedCount}
+        gitUnpushedCount={activeGitUnpushedCount}
+        gitHasWriteAccess={activeGitHasWriteAccess}
+        otherUnsyncedGitHubCount={otherUnsyncedGitHubCount}
+        onOpenGitHubSync={() => setIsGitHubSyncOpen(true)}
         isRendering={isRendering}
         isWasmReady={isWasmReady}
         lastRenderMode={lastRenderMode}
@@ -2320,6 +2963,85 @@ export function App() {
             <button
               type="button"
               onClick={() => setDriveAuthExpiredNotice(false)}
+              className="p-1 hover:bg-slate-800 text-slate-400 rounded"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Read-Only GitHub Repository Recovery Banner */}
+      {showGitHubReadOnlyBanner && activeProjectMeta?.github && (
+        <div className="bg-amber-500/15 border-b border-amber-500/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="text-slate-200 truncate">
+              Kein Schreibzugriff auf{' '}
+              <strong className="font-mono text-amber-200">
+                {activeProjectMeta.github.owner}/{activeProjectMeta.github.repo}
+              </strong>{' '}
+              — Änderungen sichern:
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() =>
+                setMoveTargetProject({
+                  project: { ...activeProjectMeta, isRemoteOnly: false },
+                  initialTarget: 'browser'
+                })
+              }
+              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/35 font-semibold rounded-lg text-[11px] flex items-center gap-1"
+            >
+              <HardDrive className="w-3 h-3" />
+              <span>→ Browser</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setMoveTargetProject({
+                  project: { ...activeProjectMeta, isRemoteOnly: false },
+                  initialTarget: 'gdrive'
+                })
+              }
+              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 font-semibold rounded-lg text-[11px] flex items-center gap-1"
+            >
+              <Cloud className="w-3 h-3" />
+              <span>→ Drive</span>
+            </button>
+            {!activeGitIsOwnRepo && (
+              <button
+                type="button"
+                disabled={isGitHubBusy}
+                onClick={() => {
+                  if (!githubAuth.isSignedIn) {
+                    setIsGitHubSyncOpen(true);
+                    return;
+                  }
+                  setHubTransferMessage('Erstelle Fork im eigenen GitHub-Account…');
+                  void handleForkActiveGitHubRepo(activeProjectId, (txt) =>
+                    setHubTransferMessage(txt)
+                  )
+                    .then(() => setIsGitHubSyncOpen(true))
+                    .catch((err: unknown) => {
+                      alert(
+                        err instanceof Error ? err.message : 'Fork konnte nicht erstellt werden.'
+                      );
+                    })
+                    .finally(() => setHubTransferMessage(null));
+                }}
+                className="px-2.5 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-[11px] flex items-center gap-1 disabled:opacity-50"
+              >
+                <GitFork className="w-3 h-3" />
+                <span>Fork anlegen</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setDismissedReadOnlyBannerId(activeProjectId)}
+              title="Hinweis ausblenden"
               className="p-1 hover:bg-slate-800 text-slate-400 rounded"
             >
               <X className="w-3.5 h-3.5" />
@@ -2392,7 +3114,9 @@ export function App() {
           projectMeta={activeProjectMeta}
           projectFiles={projectFiles}
           activeFilePath={activeFilePath}
-          isSyncing={isSyncing}
+          isSyncing={isSyncing || isGitHubBusy}
+          gitWorkingDiff={activeGitWorkingDiff}
+          gitUnpushedCount={activeGitUnpushedCount}
           onSelectFile={handleSelectProjectFile}
           onImportPresetFile={handleImportPresetFile}
           onInsertImportSnippet={handleInsertImportSnippet}
@@ -2413,7 +3137,23 @@ export function App() {
           onSyncNow={() => handleSyncProject(activeProjectId)}
           onMoveProject={() => {
             if (activeProjectMeta) {
-              setMoveTargetProject({ ...activeProjectMeta, isRemoteOnly: false });
+              setMoveTargetProject({
+                project: { ...activeProjectMeta, isRemoteOnly: false }
+              });
+            }
+          }}
+          onOpenGitHubSync={() => setIsGitHubSyncOpen(true)}
+          onLinkGitHub={() => {
+            if (activeProjectMeta) {
+              setGithubRepoModal({
+                mode: 'link',
+                project: { ...activeProjectMeta, isRemoteOnly: false }
+              });
+            }
+          }}
+          onRestoreGitFile={(relPath) => {
+            if (activeProjectId) {
+              void handleDiscardGitHubPaths(activeProjectId, [relPath]);
             }
           }}
         />
@@ -2673,6 +3413,7 @@ export function App() {
         activeProjectId={activeProjectId}
         driveConfig={driveConfig}
         driveAuth={driveAuth}
+        githubAuth={githubAuth}
         isDiscoveringDrive={isDiscoveringDrive}
         loadingProjectId={loadingProjectId}
         transferMessage={hubTransferMessage}
@@ -2693,19 +3434,112 @@ export function App() {
         onExportProjectZip={(item) => handleExportProjectZip(item)}
         onOpenMoveModal={(item) => {
           setIsProjectsHubOpen(false);
-          setMoveTargetProject(item);
+          setMoveTargetProject({ project: item });
         }}
         onRenameProject={handleRenameProject}
         onDuplicateProject={handleDuplicateProject}
         onDeleteProject={handleDeleteProject}
         onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
+        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
+        onOpenGitHubImport={() => setGithubRepoModal({ mode: 'import', project: null })}
+        onOpenGitHubLink={(item) => {
+          void handleOpenGitHubLinkForProject(item);
+        }}
+        onOpenGitHubSync={(item) => {
+          void handleOpenGitHubSyncForProject(item);
+        }}
         onOpenLibraries={() => setIsLibrariesOpen(true)}
+      />
+
+      {/* GitHub Settings (PAT) Modal */}
+      <GitHubSettingsModal
+        isOpen={isGitHubSettingsOpen}
+        onClose={() => setIsGitHubSettingsOpen(false)}
+        githubAuth={githubAuth}
+        onAuthChanged={(nextAuth) => {
+          setGithubAuth(nextAuth);
+          const curMeta = activeProjectMetaRef.current;
+          const curId = activeProjectIdRef.current;
+          if (curMeta?.storageType === 'github' && curId) {
+            if (!nextAuth.isSignedIn) {
+              const patched = {
+                ...curMeta,
+                github: curMeta.github ? { ...curMeta.github, canPush: false } : undefined
+              };
+              setActiveProjectMeta(patched);
+              void projectRepository.updateMeta(curId, { github: patched.github });
+            } else if (typeof navigator === 'undefined' || navigator.onLine) {
+              githubSyncService
+                .checkRemoteStatus(curId)
+                .then((updatedMeta) => {
+                  if (updatedMeta.id === activeProjectIdRef.current) {
+                    setActiveProjectMeta(updatedMeta);
+                  }
+                  return refreshProjectsList(false);
+                })
+                .catch(() => {});
+            }
+          }
+        }}
+      />
+
+      {/* GitHub Import / Link Repository Modal */}
+      <GitHubRepoModal
+        isOpen={Boolean(githubRepoModal)}
+        mode={githubRepoModal?.mode || 'import'}
+        sourceProject={githubRepoModal?.project || null}
+        githubAuth={githubAuth}
+        onClose={() => setGithubRepoModal(null)}
+        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
+        onImportRepo={handleImportGitHubRepo}
+        onLinkProject={handleLinkGitHubProject}
+      />
+
+      {/* GitHub Sync / Commit / Push / Pull Modal */}
+      <GitHubSyncModal
+        isOpen={isGitHubSyncOpen}
+        projectMeta={activeProjectMeta}
+        projectFiles={projectFiles}
+        gitState={activeGitHubState}
+        workingDiff={activeGitWorkingDiff}
+        githubAuth={githubAuth}
+        isBusy={isGitHubBusy}
+        onClose={() => setIsGitHubSyncOpen(false)}
+        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
+        onCheckStatus={() => handleCheckGitHubStatus(activeProjectId)}
+        onCommitLocal={(msg, paths) => handleCommitLocalGitHub(activeProjectId, msg, paths)}
+        onCommitAndPush={(msg, paths, onProgress) =>
+          handleCommitAndPushGitHub(activeProjectId, msg, paths, onProgress)
+        }
+        onPushOnly={(onProgress) => handlePushGitHub(activeProjectId, onProgress)}
+        onUndoLastCommit={() => handleUndoLastGitHubCommit(activeProjectId)}
+        onDiscardPaths={(paths) => handleDiscardGitHubPaths(activeProjectId, paths)}
+        onPull={(onProgress) => handlePullGitHub(activeProjectId, onProgress)}
+        onUnlink={() => handleUnlinkGitHub(activeProjectId)}
+        onMoveToBrowser={() => {
+          if (activeProjectMeta) {
+            setMoveTargetProject({
+              project: { ...activeProjectMeta, isRemoteOnly: false },
+              initialTarget: 'browser'
+            });
+          }
+        }}
+        onMoveToDrive={() => {
+          if (activeProjectMeta) {
+            setMoveTargetProject({
+              project: { ...activeProjectMeta, isRemoteOnly: false },
+              initialTarget: 'gdrive'
+            });
+          }
+        }}
+        onForkRepo={(onProgress) => handleForkActiveGitHubRepo(activeProjectId, onProgress)}
       />
 
       {/* Move Storage Modal */}
       <MoveProjectModal
         isOpen={Boolean(moveTargetProject)}
-        project={moveTargetProject}
+        project={moveTargetProject?.project || null}
+        initialTarget={moveTargetProject?.initialTarget}
         driveConfig={driveConfig}
         driveAuth={driveAuth}
         onClose={() => setMoveTargetProject(null)}
@@ -2736,13 +3570,17 @@ export function App() {
         }}
       />
 
-      {/* Sync Conflict Resolution Modal */}
+      {/* Sync Conflict Resolution Modal (Drive & GitHub) */}
       <SyncConflictModal
-        isOpen={Boolean(syncConflicts)}
-        projectName={syncConflicts?.projectName || ''}
-        conflicts={syncConflicts?.items || []}
-        onClose={() => setSyncConflicts(null)}
-        onResolve={handleResolveConflicts}
+        isOpen={Boolean(syncConflicts || githubConflicts)}
+        projectName={githubConflicts ? githubConflicts.projectName : syncConflicts?.projectName || ''}
+        conflicts={githubConflicts ? githubConflicts.items : syncConflicts?.items || []}
+        remoteLabel={githubConflicts ? 'GitHub' : 'Google Drive'}
+        onClose={() => {
+          if (githubConflicts) setGithubConflicts(null);
+          else setSyncConflicts(null);
+        }}
+        onResolve={githubConflicts ? handleResolveGitHubConflicts : handleResolveConflicts}
       />
 
       {/* Dynamic Libraries & Fonts Manager Dialog */}

@@ -5,6 +5,7 @@ import {
   SavedProjectKind,
   SavedProjectMeta,
   SavedProjectsStoreLike,
+  githubProjectStateStorage,
   normalizeProjectMeta,
   savedProjectsStorage
 } from './libraryStorage';
@@ -543,10 +544,16 @@ export class ProjectRepository {
     if (!loaded) {
       throw new Error('Quellprojekt konnte nicht geladen werden.');
     }
+    const resolvedStorage: ProjectStorageType =
+      targetStorage ??
+      (loaded.meta.storageType === 'github' ? 'browser' : loaded.meta.storageType);
+    const resolvedKind: SavedProjectKind =
+      loaded.meta.kind === 'github' && resolvedStorage !== 'github' ? 'folder' : loaded.meta.kind;
+
     return this.createProject({
       name: newName,
-      storageType: targetStorage ?? loaded.meta.storageType,
-      kind: loaded.meta.kind,
+      storageType: resolvedStorage,
+      kind: resolvedKind,
       files: loaded.files,
       activeFilePath: loaded.meta.activeFilePath,
       onProgress
@@ -1067,6 +1074,9 @@ export class ProjectRepository {
         });
 
         await this.storage.saveProject(targetMeta, files);
+        if (!keepCopy && meta.storageType === 'github') {
+          await githubProjectStateStorage.delete(meta.id);
+        }
         options?.onProgress?.({
           stage: 'done',
           done: Object.keys(files).length,
@@ -1084,8 +1094,8 @@ export class ProjectRepository {
       }
     }
 
-    // Target storage === 'browser' (Google Drive -> Browser)
-    if (!keepCopy && !this.drive.isSignedIn()) {
+    // Target storage === 'browser' (Google Drive / GitHub -> Browser)
+    if (!keepCopy && meta.storageType === 'gdrive' && !this.drive.isSignedIn()) {
       throw new DriveAuthError(
         'Zum Verschieben aus Google Drive ist eine aktive Anmeldung nötig. Alternativ kannst du eine lokale Kopie im Browser behalten.'
       );
@@ -1117,7 +1127,7 @@ export class ProjectRepository {
     const browserMeta = normalizeProjectMeta({
       id: targetId,
       name: desiredName,
-      kind: meta.kind,
+      kind: meta.kind === 'github' ? 'folder' : meta.kind,
       storageType: 'browser',
       fileCount: Object.keys(files).length,
       scadCount: countScadFiles(files),
@@ -1133,7 +1143,11 @@ export class ProjectRepository {
     options?.onProgress?.({ stage: 'verifying', done: 1, total: 1 });
     await this.storage.saveProject(browserMeta, files);
 
-    if (!keepCopy && oldDriveFolderId) {
+    if (!keepCopy && meta.storageType === 'github') {
+      await githubProjectStateStorage.delete(meta.id);
+    }
+
+    if (!keepCopy && meta.storageType === 'gdrive' && oldDriveFolderId) {
       options?.onProgress?.({ stage: 'cleaning', done: 1, total: 1 });
       await this.drive.trashItem(oldDriveFolderId);
       this.remoteOnlyCache.delete(`gdrive_${oldDriveFolderId}`);

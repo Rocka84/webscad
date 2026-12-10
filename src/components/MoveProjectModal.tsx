@@ -9,6 +9,7 @@ import {
   Settings,
   ArrowLeftRight
 } from 'lucide-react';
+import { GitHubIcon } from './GitHubIcon';
 import { ProjectStorageType } from '../services/libraryStorage';
 import { MoveProgress, ProjectListItem } from '../services/projectRepository';
 import { DriveAuthState, GoogleDriveConfig } from '../services/googleDrive';
@@ -16,6 +17,7 @@ import { DriveAuthState, GoogleDriveConfig } from '../services/googleDrive';
 interface MoveProjectModalProps {
   isOpen: boolean;
   project: ProjectListItem | null;
+  initialTarget?: 'browser' | 'gdrive';
   driveConfig: GoogleDriveConfig;
   driveAuth: DriveAuthState;
   onClose: () => void;
@@ -51,6 +53,7 @@ function getStageLabel(progress: MoveProgress): string {
 export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
   isOpen,
   project,
+  initialTarget,
   driveConfig,
   driveAuth,
   onClose,
@@ -58,6 +61,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
   onConfirmMove
 }) => {
   const [targetName, setTargetName] = useState('');
+  const [targetChoice, setTargetChoice] = useState<'browser' | 'gdrive'>('browser');
   const [keepCopy, setKeepCopy] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
   const [progress, setProgress] = useState<MoveProgress | null>(null);
@@ -66,21 +70,29 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
   useEffect(() => {
     if (isOpen && project) {
       setTargetName(project.name);
+      setTargetChoice(initialTarget || (project.storageType === 'browser' ? 'gdrive' : 'browser'));
       setKeepCopy(false);
       setIsMoving(false);
       setProgress(null);
       setErrorMsg(null);
     }
-  }, [isOpen, project]);
+  }, [isOpen, project, initialTarget]);
 
   if (!isOpen || !project) return null;
 
   const sourceStorage = project.storageType;
-  const targetStorage: ProjectStorageType = sourceStorage === 'browser' ? 'gdrive' : 'browser';
+  const targetStorage: ProjectStorageType =
+    sourceStorage === 'github'
+      ? targetChoice
+      : sourceStorage === 'browser'
+      ? 'gdrive'
+      : 'browser';
   const driveReady = driveAuth.isSignedIn && Boolean(driveConfig.rootFolderId);
 
   const needsDriveAuth =
-    targetStorage === 'gdrive' ? !driveReady : !keepCopy && !driveAuth.isSignedIn;
+    targetStorage === 'gdrive'
+      ? !driveReady
+      : sourceStorage === 'gdrive' && !keepCopy && !driveAuth.isSignedIn;
 
   const percent =
     progress && progress.total > 0
@@ -138,11 +150,15 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                 className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                   sourceStorage === 'gdrive'
                     ? 'bg-cyan-500/20 text-cyan-300'
+                    : sourceStorage === 'github'
+                    ? 'bg-emerald-500/20 text-emerald-300'
                     : 'bg-amber-500/20 text-amber-300'
                 }`}
               >
                 {sourceStorage === 'gdrive' ? (
                   <Cloud className="w-4 h-4" />
+                ) : sourceStorage === 'github' ? (
+                  <GitHubIcon className="w-4 h-4" />
                 ) : (
                   <HardDrive className="w-4 h-4" />
                 )}
@@ -150,7 +166,11 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
               <div className="min-w-0">
                 <div className="text-[10px] text-slate-500 uppercase font-mono">Von</div>
                 <div className="text-xs font-semibold text-slate-200 truncate">
-                  {sourceStorage === 'gdrive' ? 'Google Drive' : 'Browser'}
+                  {sourceStorage === 'gdrive'
+                    ? 'Google Drive'
+                    : sourceStorage === 'github'
+                    ? 'GitHub (lokal)'
+                    : 'Browser'}
                 </div>
               </div>
             </div>
@@ -179,6 +199,37 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
               </div>
             </div>
           </div>
+
+          {sourceStorage === 'github' && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isMoving}
+                onClick={() => setTargetChoice('browser')}
+                className={`h-9 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                  targetChoice === 'browser'
+                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                <span>Browser-Speicher</span>
+              </button>
+              <button
+                type="button"
+                disabled={isMoving}
+                onClick={() => setTargetChoice('gdrive')}
+                className={`h-9 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                  targetChoice === 'gdrive'
+                    ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span>Google Drive</span>
+              </button>
+            </div>
+          )}
 
           {targetStorage === 'gdrive' && driveConfig.rootFolderName && (
             <div className="text-[11px] text-slate-400">
@@ -221,6 +272,8 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                   ? 'Erstellt eine unabhängige Kopie am Zielort.'
                   : sourceStorage === 'gdrive'
                   ? 'Nach erfolgreichem Download wird der alte Drive-Ordner in den Google-Drive-Papierkorb verschoben.'
+                  : sourceStorage === 'github'
+                  ? 'Löst nur die lokale GitHub-Verknüpfung in WebSCAD — das GitHub-Repository bleibt vollständig erhalten.'
                   : 'Nach vollständig verifiziertem Upload wird das Projekt als Google-Drive-Projekt geführt.'}
               </div>
             </div>
