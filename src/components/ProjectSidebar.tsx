@@ -54,8 +54,6 @@ interface ProjectSidebarProps {
   onDownloadFile: (relPath: string) => void;
   onAddFilesClick: () => void;
   onOpenProjectsHub: () => void;
-  onOpenFonts?: () => void;
-  installedFontsCount?: number;
   onSyncNow: () => void;
   onExportProjectZip: () => void;
   onMoveProject: () => void;
@@ -84,8 +82,6 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onDownloadFile,
   onAddFilesClick,
   onOpenProjectsHub,
-  onOpenFonts,
-  installedFontsCount = 0,
   onSyncNow,
   onExportProjectZip,
   onMoveProject,
@@ -713,27 +709,6 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               </button>
             </div>
           </div>
-
-          {onOpenFonts && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenFonts();
-                closeOnMobile();
-              }}
-              className="w-full h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center justify-between transition-colors"
-            >
-              <span className="flex items-center gap-2">
-                <Type className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Schriftarten</span>
-              </span>
-              {installedFontsCount > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  {installedFontsCount}
-                </span>
-              )}
-            </button>
-          )}
 
           <button
             type="button"

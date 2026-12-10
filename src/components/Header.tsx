@@ -13,8 +13,7 @@ import {
   RefreshCw,
   Archive,
   AlertTriangle,
-  ChevronDown,
-  Type
+  ChevronDown
 } from 'lucide-react';
 import { ProjectMeta } from '../services/libraryStorage';
 import { RenderMode } from '../services/openscad';
@@ -33,7 +32,6 @@ interface HeaderProps {
   onRender: () => void;
   onOpenProjectsHub: () => void;
   onOpenLibraries: () => void;
-  onOpenFonts?: () => void;
   onExportProjectZip: () => void;
   onExportSTL: () => void;
   onExport3MF: () => void;
@@ -59,7 +57,6 @@ export const Header: React.FC<HeaderProps> = ({
   onRender,
   onOpenProjectsHub,
   onOpenLibraries,
-  onOpenFonts,
   onExportProjectZip,
   onExportSTL,
   onExport3MF,
@@ -216,18 +213,6 @@ export const Header: React.FC<HeaderProps> = ({
         >
           <BookOpen className="w-4 h-4" />
         </button>
-
-        {/* Fonts Manager (Desktop/Tablet) */}
-        {onOpenFonts && (
-          <button
-            type="button"
-            onClick={onOpenFonts}
-            title="Schriftarten verwalten"
-            className="hidden sm:flex w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all items-center justify-center"
-          >
-            <Type className="w-4 h-4" />
-          </button>
-        )}
 
         {/* Console / Log Drawer */}
         <button

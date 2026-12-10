@@ -132,7 +132,6 @@ export function App() {
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
   const [isProjectsHubOpen, setIsProjectsHubOpen] = useState(false);
   const [isLibrariesOpen, setIsLibrariesOpen] = useState(false);
-  const [librariesModalTab, setLibrariesModalTab] = useState<'libraries' | 'fonts'>('libraries');
   const [isDriveSettingsOpen, setIsDriveSettingsOpen] = useState(false);
   const [moveTargetProject, setMoveTargetProject] = useState<ProjectListItem | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
@@ -222,11 +221,6 @@ export function App() {
       console.error('Failed to load fonts from IndexedDB:', e);
       return {};
     }
-  }, []);
-
-  const openLibrariesModal = useCallback((tab: 'libraries' | 'fonts' = 'libraries') => {
-    setLibrariesModalTab(tab);
-    setIsLibrariesOpen(true);
   }, []);
 
   const refreshProjectsList = useCallback(async (discoverDrive = false) => {
@@ -2214,8 +2208,7 @@ export function App() {
             refreshProjectsList(true);
           }
         }}
-        onOpenLibraries={() => openLibrariesModal('libraries')}
-        onOpenFonts={() => openLibrariesModal('fonts')}
+        onOpenLibraries={() => setIsLibrariesOpen(true)}
         onExportProjectZip={() => handleExportProjectZip(null)}
         onExportSTL={handleExportSTL}
         onExport3MF={handleExport3MF}
@@ -2297,7 +2290,7 @@ export function App() {
             )}
             <button
               type="button"
-              onClick={() => openLibrariesModal('libraries')}
+              onClick={() => setIsLibrariesOpen(true)}
               className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px]"
             >
               Verwalten
@@ -2339,8 +2332,6 @@ export function App() {
               refreshProjectsList(true);
             }
           }}
-          onOpenFonts={() => openLibrariesModal('fonts')}
-          installedFontsCount={Object.keys(installedFonts).length}
           onSyncNow={() => handleSyncProject(activeProjectId)}
           onExportProjectZip={() => handleExportProjectZip(null)}
           onMoveProject={() => {
@@ -2634,8 +2625,7 @@ export function App() {
         onDuplicateProject={handleDuplicateProject}
         onDeleteProject={handleDeleteProject}
         onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
-        onOpenLibraries={() => openLibrariesModal('libraries')}
-        onOpenFonts={() => openLibrariesModal('fonts')}
+        onOpenLibraries={() => setIsLibrariesOpen(true)}
       />
 
       {/* Move Storage Modal */}
@@ -2684,7 +2674,6 @@ export function App() {
       {/* Dynamic Libraries & Fonts Manager Dialog */}
       <LibrariesModal
         isOpen={isLibrariesOpen}
-        initialTab={librariesModalTab}
         projectFiles={projectFiles}
         onClose={() => setIsLibrariesOpen(false)}
         onLibrariesChanged={async () => {
