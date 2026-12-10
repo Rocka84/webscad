@@ -5,7 +5,6 @@ import {
   Search,
   Folder,
   FolderOpen,
-  FolderTree,
   FileCode,
   Sliders,
   Box,
@@ -29,7 +28,8 @@ import {
   GitBranch,
   GitCommitHorizontal,
   Link2,
-  RotateCcw
+  RotateCcw,
+  Share2
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
 import { ProjectMeta } from '../services/libraryStorage';
@@ -58,12 +58,14 @@ interface ProjectSidebarProps {
   onDeleteFile: (relPath: string) => Promise<void> | void;
   onDownloadFile: (relPath: string) => void;
   onAddFilesClick: () => void;
-  onOpenProjectsHub: () => void;
   onSyncNow: () => void;
   onMoveProject: () => void;
   onOpenGitHubSync?: () => void;
   onLinkGitHub?: () => void;
   onRestoreGitFile?: (relPath: string) => void;
+  isSharedSession?: boolean;
+  onShareProject?: () => void;
+  onShareFile?: (relPath: string) => void;
 }
 
 function formatSize(bytes: number): string {
@@ -88,12 +90,14 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onDeleteFile,
   onDownloadFile,
   onAddFilesClick,
-  onOpenProjectsHub,
   onSyncNow,
   onMoveProject,
   onOpenGitHubSync,
   onLinkGitHub,
-  onRestoreGitFile
+  onRestoreGitFile,
+  isSharedSession = false,
+  onShareProject,
+  onShareFile
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [scadOnly, setScadOnly] = useState(false);
@@ -229,6 +233,15 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   };
 
   const renderSyncStatus = () => {
+    if (isSharedSession) {
+      return (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-medium">
+          <Link2 className="w-3 h-3" />
+          <span>Geteilt (Vorschau)</span>
+        </span>
+      );
+    }
+
     if (isGitHub && projectMeta?.github) {
       const gh = projectMeta.github;
       const uncommitted = gitWorkingDiff ? gitWorkingDiff.changes.length : gh.uncommittedCount || 0;
@@ -570,6 +583,21 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             >
               <Download className="w-3 h-3" />
             </button>
+            {node.isScad && onShareFile && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenuPath(null);
+                  onShareFile(node.path);
+                  closeOnMobile();
+                }}
+                title="Direkt-Link zu dieser Datei erstellen"
+                className="px-2 py-1.5 rounded hover:bg-cyan-500/20 text-cyan-300 flex items-center justify-center gap-1"
+              >
+                <Link2 className="w-3 h-3" />
+                <span>Link</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -610,14 +638,29 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 {projectMeta?.name || 'Projekt'}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              title="Sidebar schließen"
-              className="w-8 h-8 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 flex items-center justify-center shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {onShareProject && !isSharedSession && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onShareProject();
+                    closeOnMobile();
+                  }}
+                  title="Projekt-Link teilen"
+                  className="w-8 h-8 rounded-lg hover:bg-slate-800 text-cyan-300 flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <Share2 className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                title="Sidebar schließen"
+                className="w-8 h-8 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-1.5">
@@ -635,8 +678,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {isGitHub && onOpenGitHubSync ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isSharedSession ? null : isGitHub && onOpenGitHubSync ? (
               <button
                 type="button"
                 onClick={() => {
@@ -644,7 +687,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   closeOnMobile();
                 }}
                 title="Git-Änderungen ansehen, committen, pushen & pullen"
-                className="flex-1 h-8 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
               >
                 <GitCommitHorizontal className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">Commit &amp; Push</span>
@@ -658,7 +701,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                     closeOnMobile();
                   }}
                   title="Speicherort wechseln (Browser ↔ Google Drive)"
-                  className="flex-1 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                  className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                   <span className="truncate">{isGDrive ? '→ Browser' : '→ Drive'}</span>
@@ -679,18 +722,20 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 )}
               </>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                onOpenProjectsHub();
-                closeOnMobile();
-              }}
-              title="Alle Projekte öffnen & verwalten"
-              className="h-8 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold flex items-center gap-1 transition-colors shrink-0"
-            >
-              <FolderTree className="w-3.5 h-3.5" />
-              <span>Projekte</span>
-            </button>
+            {isSharedSession && onShareProject && (
+              <button
+                type="button"
+                onClick={() => {
+                  onShareProject();
+                  closeOnMobile();
+                }}
+                title="Projekt-Link teilen"
+                className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-cyan-300 text-[11px] font-medium flex items-center justify-center gap-1 transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Link teilen</span>
+              </button>
+            )}
           </div>
         </div>
 

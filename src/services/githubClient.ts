@@ -129,6 +129,11 @@ export interface GitHubApiAdapter {
     repo: string,
     branch: string
   ): Promise<{ commitSha: string; treeSha: string } | null>;
+  resolveRefCommit(
+    owner: string,
+    repo: string,
+    ref: string
+  ): Promise<{ commitSha: string; treeSha: string } | null>;
   compareCommits(
     owner: string,
     repo: string,
@@ -144,6 +149,13 @@ export interface GitHubApiAdapter {
     owner: string,
     repo: string,
     blobSha: string,
+    isBinary: boolean
+  ): Promise<ProjectFileContent>;
+  downloadRawFile(
+    owner: string,
+    repo: string,
+    commitSha: string,
+    repoPath: string,
     isBinary: boolean
   ): Promise<ProjectFileContent>;
   createBlob(owner: string, repo: string, content: ProjectFileContent): Promise<string>;
@@ -785,6 +797,40 @@ export class GitHubClient implements GitHubApiAdapter {
     }
   }
 
+  /**
+   * Resolves a branch name, tag, or commit SHA to `{ commitSha, treeSha }` in a single API call.
+   */
+  public async resolveRefCommit(
+    owner: string,
+    repo: string,
+    ref: string
+  ): Promise<{ commitSha: string; treeSha: string } | null> {
+    const cleanRef = ref.trim();
+    if (!cleanRef) return null;
+    try {
+      const res = await this.request(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodePathSegments(
+          cleanRef
+        )}`
+      );
+      const data = (await res.json()) as {
+        sha?: string;
+        commit?: { tree?: { sha?: string } };
+      };
+      const commitSha = data.sha;
+      const treeSha = data.commit?.tree?.sha;
+      if (!commitSha || !treeSha) {
+        return null;
+      }
+      return { commitSha, treeSha };
+    } catch (err) {
+      if (err instanceof GitHubApiError && (err.status === 404 || err.status === 409 || err.status === 422)) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   public async compareCommits(
     owner: string,
     repo: string,
@@ -869,6 +915,32 @@ export class GitHubClient implements GitHubApiAdapter {
       return isBinary ? textEncoder.encode(data.content) : data.content;
     }
     return isBinary ? new Uint8Array(0) : '';
+  }
+
+  /**
+   * Downloads a file from a public repository via raw.githubusercontent.com without consuming GitHub API quota.
+   */
+  public async downloadRawFile(
+    owner: string,
+    repo: string,
+    commitSha: string,
+    repoPath: string,
+    isBinary: boolean
+  ): Promise<ProjectFileContent> {
+    const url = `https://raw.githubusercontent.com/${encodeURIComponent(
+      owner
+    )}/${encodeURIComponent(repo)}/${encodeURIComponent(commitSha)}/${encodePathSegments(repoPath)}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) {
+      throw new GitHubApiError(
+        `Raw-Download fehlgeschlagen (${res.status}): ${repoPath}`,
+        res.status
+      );
+    }
+    if (isBinary) {
+      return new Uint8Array(await res.arrayBuffer());
+    }
+    return res.text();
   }
 
   public async createBlob(

@@ -3,11 +3,40 @@ import { DriveFileRef } from './libraryStorage';
 
 export interface GoogleDriveConfig {
   clientId: string;
+  apiKey?: string;
   rootFolderId: string;
   rootFolderName: string;
   autoSync: boolean;
   lastUserEmail?: string;
   lastUserName?: string;
+}
+
+export type DriveAuthMode = 'oauth' | 'apikey';
+
+export interface DriveItemMetadata {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime?: string;
+  size?: number;
+  canShare?: boolean;
+  canEdit?: boolean;
+}
+
+export interface DrivePublicSharingStatus {
+  isPublicAnyone: boolean;
+  permissionId?: string;
+  canShare: boolean;
+}
+
+export class DriveApiError extends Error {
+  public readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'DriveApiError';
+    this.status = status;
+  }
 }
 
 export interface DriveSignInOptions {
@@ -55,6 +84,8 @@ export interface DriveApiAdapter {
   saveConfig(patch: Partial<GoogleDriveConfig>): GoogleDriveConfig;
   hasDefaultClientId(): boolean;
   getEffectiveClientId(config?: GoogleDriveConfig): string;
+  hasDefaultApiKey(): boolean;
+  getEffectiveApiKey(config?: GoogleDriveConfig): string;
   isGisLoaded(): boolean;
   preloadGis(): Promise<void>;
   cancelSignIn(): void;
@@ -67,11 +98,26 @@ export interface DriveApiAdapter {
   listProjectFolders(rootFolderId: string): Promise<DriveFolderItem[]>;
   findFolderByName(parentId: string, name: string): Promise<DriveFolderItem | null>;
   createFolder(name: string, parentId?: string): Promise<DriveFolderItem>;
+  getItemMetadata(itemId: string, authMode?: DriveAuthMode): Promise<DriveItemMetadata>;
   listFolderTreeRecursive(folderId: string): Promise<{
     files: DriveRemoteFile[];
     subfolderMap: Record<string, string>;
   }>;
+  listFolderTreeRecursiveWithAuth(
+    folderId: string,
+    authMode: DriveAuthMode
+  ): Promise<{
+    files: DriveRemoteFile[];
+    subfolderMap: Record<string, string>;
+  }>;
   downloadFile(fileId: string, isBinary: boolean): Promise<ProjectFileContent>;
+  downloadFileWithAuth(
+    fileId: string,
+    isBinary: boolean,
+    authMode: DriveAuthMode
+  ): Promise<ProjectFileContent>;
+  getPublicSharingStatus(itemId: string): Promise<DrivePublicSharingStatus>;
+  setPublicReadOnlySharing(itemId: string, enabled: boolean): Promise<DrivePublicSharingStatus>;
   uploadFile(
     parentId: string,
     name: string,
@@ -121,6 +167,22 @@ function getEnvDefaultClientId(): string {
  */
 function normalizeCustomClientId(rawClientId: string, envDefault = getEnvDefaultClientId()): string {
   const trimmed = rawClientId.trim();
+  return envDefault && trimmed === envDefault ? '' : trimmed;
+}
+
+function getEnvDefaultApiKey(): string {
+  try {
+    return ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_GOOGLE_API_KEY || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Strips whitespace and clears values that match the build-time API key default so the UI stays blank.
+ */
+export function normalizeCustomApiKey(rawApiKey: string, envDefault = getEnvDefaultApiKey()): string {
+  const trimmed = rawApiKey.trim();
   return envDefault && trimmed === envDefault ? '' : trimmed;
 }
 
@@ -314,9 +376,19 @@ export class GoogleDriveClient implements DriveApiAdapter {
     return cfg.clientId.trim() || getEnvDefaultClientId();
   }
 
+  public hasDefaultApiKey(): boolean {
+    return Boolean(getEnvDefaultApiKey());
+  }
+
+  public getEffectiveApiKey(config?: GoogleDriveConfig): string {
+    const cfg = config ?? this.getConfig();
+    return (cfg.apiKey || '').trim() || getEnvDefaultApiKey();
+  }
+
   public getConfig(): GoogleDriveConfig {
     const fallback: GoogleDriveConfig = {
       clientId: '',
+      apiKey: '',
       rootFolderId: '',
       rootFolderName: '',
       autoSync: true,
@@ -330,6 +402,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
       const parsed = JSON.parse(raw) as Partial<GoogleDriveConfig>;
       return {
         clientId: normalizeCustomClientId(typeof parsed.clientId === 'string' ? parsed.clientId : ''),
+        apiKey: normalizeCustomApiKey(typeof parsed.apiKey === 'string' ? parsed.apiKey : ''),
         rootFolderId: (parsed.rootFolderId ?? '').trim(),
         rootFolderName: (parsed.rootFolderName ?? '').trim(),
         autoSync: parsed.autoSync !== false,
@@ -349,6 +422,9 @@ export class GoogleDriveClient implements DriveApiAdapter {
       ...patch,
       clientId: normalizeCustomClientId(
         patch.clientId !== undefined ? patch.clientId : current.clientId
+      ),
+      apiKey: normalizeCustomApiKey(
+        patch.apiKey !== undefined ? patch.apiKey : current.apiKey || ''
       ),
       rootFolderId: (patch.rootFolderId !== undefined ? patch.rootFolderId : current.rootFolderId).trim(),
       rootFolderName: (
@@ -711,7 +787,57 @@ export class GoogleDriveClient implements DriveApiAdapter {
         } catch {
           // Keep raw text
         }
-        throw new Error(`Google Drive API Fehler (${res.status}): ${detail || res.statusText}`);
+        throw new DriveApiError(
+          `Google Drive API Fehler (${res.status}): ${detail || res.statusText}`,
+          res.status
+        );
+      }
+
+      return res;
+    }
+  }
+
+  private async fetchWithAuthMode(
+    url: string,
+    authMode: DriveAuthMode,
+    init: RequestInit = {},
+    retries = 3
+  ): Promise<Response> {
+    if (authMode === 'oauth') {
+      return this.fetchWithRetry(url, init, retries);
+    }
+
+    const apiKey = this.getEffectiveApiKey();
+    if (!apiKey) {
+      throw new DriveApiError('Kein Google Drive API-Key konfiguriert.', 401);
+    }
+    const sep = url.includes('?') ? '&' : '?';
+    const authedUrl = `${url}${sep}key=${encodeURIComponent(apiKey)}`;
+
+    let attempt = 0;
+    while (true) {
+      const res = await fetch(authedUrl, init);
+
+      if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+        const delayMs = 400 * Math.pow(2, attempt);
+        attempt++;
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        let detail = errText;
+        try {
+          const parsed = JSON.parse(errText) as { error?: { message?: string } };
+          if (parsed?.error?.message) detail = parsed.error.message;
+        } catch {
+          // Keep raw text
+        }
+        throw new DriveApiError(
+          `Google Drive API Fehler (${res.status}): ${detail || res.statusText}`,
+          res.status
+        );
       }
 
       return res;
@@ -747,7 +873,8 @@ export class GoogleDriveClient implements DriveApiAdapter {
   private async queryFiles(
     q: string,
     fields: string,
-    orderBy = 'name_natural'
+    orderBy = 'name_natural',
+    authMode: DriveAuthMode = 'oauth'
   ): Promise<
     Array<{
       id: string;
@@ -773,13 +900,16 @@ export class GoogleDriveClient implements DriveApiAdapter {
         q,
         fields: `nextPageToken,files(${fields})`,
         pageSize: '200',
-        spaces: 'drive'
+        spaces: 'drive',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true'
       });
       if (orderBy) params.set('orderBy', orderBy);
       if (pageToken) params.set('pageToken', pageToken);
 
-      const res = await this.fetchWithRetry(
-        `https://www.googleapis.com/drive/v3/files?${params.toString()}`
+      const res = await this.fetchWithAuthMode(
+        `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+        authMode
       );
       const data = (await res.json()) as {
         nextPageToken?: string;
@@ -839,7 +969,46 @@ export class GoogleDriveClient implements DriveApiAdapter {
     return { id: data.id, name: data.name, modifiedTime: data.modifiedTime };
   }
 
+  public async getItemMetadata(
+    itemId: string,
+    authMode: DriveAuthMode = 'oauth'
+  ): Promise<DriveItemMetadata> {
+    const res = await this.fetchWithAuthMode(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        itemId
+      )}?fields=id,name,mimeType,modifiedTime,size,capabilities(canEdit,canShare)&supportsAllDrives=true`,
+      authMode
+    );
+    const data = (await res.json()) as {
+      id: string;
+      name: string;
+      mimeType?: string;
+      modifiedTime?: string;
+      size?: string;
+      capabilities?: { canEdit?: boolean; canShare?: boolean };
+    };
+    return {
+      id: data.id,
+      name: data.name,
+      mimeType: data.mimeType || 'application/octet-stream',
+      modifiedTime: data.modifiedTime,
+      size: data.size ? Number(data.size) : undefined,
+      canShare: data.capabilities?.canShare,
+      canEdit: data.capabilities?.canEdit
+    };
+  }
+
   public async listFolderTreeRecursive(folderId: string): Promise<{
+    files: DriveRemoteFile[];
+    subfolderMap: Record<string, string>;
+  }> {
+    return this.listFolderTreeRecursiveWithAuth(folderId, 'oauth');
+  }
+
+  public async listFolderTreeRecursiveWithAuth(
+    folderId: string,
+    authMode: DriveAuthMode
+  ): Promise<{
     files: DriveRemoteFile[];
     subfolderMap: Record<string, string>;
   }> {
@@ -856,7 +1025,8 @@ export class GoogleDriveClient implements DriveApiAdapter {
       const entries = await this.queryFiles(
         q,
         'id,name,mimeType,modifiedTime,md5Checksum,size',
-        'name_natural'
+        'name_natural',
+        authMode
       );
 
       const subFolders: Array<{ id: string; relDir: string }> = [];
@@ -894,13 +1064,99 @@ export class GoogleDriveClient implements DriveApiAdapter {
   }
 
   public async downloadFile(fileId: string, isBinary: boolean): Promise<ProjectFileContent> {
-    const res = await this.fetchWithRetry(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`
+    return this.downloadFileWithAuth(fileId, isBinary, 'oauth');
+  }
+
+  public async downloadFileWithAuth(
+    fileId: string,
+    isBinary: boolean,
+    authMode: DriveAuthMode
+  ): Promise<ProjectFileContent> {
+    const res = await this.fetchWithAuthMode(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        fileId
+      )}?alt=media&supportsAllDrives=true`,
+      authMode
     );
     if (isBinary) {
       return new Uint8Array(await res.arrayBuffer());
     }
     return res.text();
+  }
+
+  public async getPublicSharingStatus(itemId: string): Promise<DrivePublicSharingStatus> {
+    const res = await this.fetchWithRetry(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        itemId
+      )}?fields=id,capabilities(canShare),permissions(id,type,role)&supportsAllDrives=true`
+    );
+    const data = (await res.json()) as {
+      capabilities?: { canShare?: boolean };
+      permissions?: Array<{ id?: string; type?: string; role?: string }>;
+    };
+    const anyonePerm = (data.permissions || []).find(
+      (p) =>
+        p.type === 'anyone' &&
+        (p.role === 'reader' ||
+          p.role === 'commenter' ||
+          p.role === 'writer' ||
+          p.role === 'organizer')
+    );
+    return {
+      isPublicAnyone: Boolean(anyonePerm),
+      permissionId: anyonePerm?.id,
+      canShare: data.capabilities?.canShare !== false
+    };
+  }
+
+  public async setPublicReadOnlySharing(
+    itemId: string,
+    enabled: boolean
+  ): Promise<DrivePublicSharingStatus> {
+    if (enabled) {
+      const current = await this.getPublicSharingStatus(itemId);
+      if (current.isPublicAnyone) return current;
+      const res = await this.fetchWithRetry(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+          itemId
+        )}/permissions?supportsAllDrives=true&fields=id,type,role`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: 'reader', type: 'anyone' })
+        }
+      );
+      const created = (await res.json()) as { id?: string };
+      return {
+        isPublicAnyone: true,
+        permissionId: created.id || current.permissionId,
+        canShare: current.canShare
+      };
+    }
+
+    const res = await this.fetchWithRetry(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        itemId
+      )}?fields=id,capabilities(canShare),permissions(id,type,role)&supportsAllDrives=true`
+    );
+    const data = (await res.json()) as {
+      capabilities?: { canShare?: boolean };
+      permissions?: Array<{ id?: string; type?: string; role?: string }>;
+    };
+    const anyonePerms = (data.permissions || []).filter((p) => p.type === 'anyone' && p.id);
+    for (const perm of anyonePerms) {
+      if (!perm.id) continue;
+      await this.fetchWithRetry(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+          itemId
+        )}/permissions/${encodeURIComponent(perm.id)}?supportsAllDrives=true`,
+        { method: 'DELETE' }
+      );
+    }
+    return {
+      isPublicAnyone: false,
+      canShare: data.capabilities?.canShare !== false
+    };
   }
 
   public async uploadFile(

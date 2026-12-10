@@ -47,7 +47,9 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
   onAuthChanged
 }) => {
   const hasEnvDefaultClientId = googleDriveClient.hasDefaultClientId();
+  const hasEnvDefaultApiKey = googleDriveClient.hasDefaultApiKey();
   const [clientIdInput, setClientIdInput] = useState(driveConfig.clientId);
+  const [apiKeyInput, setApiKeyInput] = useState(driveConfig.apiKey || '');
   const [autoSyncInput, setAutoSyncInput] = useState(driveConfig.autoSync);
   const [showSetupHelp, setShowSetupHelp] = useState(!driveConfig.clientId && !hasEnvDefaultClientId);
   const [copiedTailscale, setCopiedTailscale] = useState(false);
@@ -121,13 +123,14 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setClientIdInput(driveConfig.clientId);
+    setApiKeyInput(driveConfig.apiKey || '');
     setAutoSyncInput(driveConfig.autoSync);
     setAuthError(null);
     setFolderError(null);
     if (driveAuth.isSignedIn) {
       loadFoldersFor(currentParent.id);
     }
-  }, [isOpen, driveConfig.clientId, driveConfig.autoSync, driveAuth.isSignedIn]);
+  }, [isOpen, driveConfig.clientId, driveConfig.apiKey, driveConfig.autoSync, driveAuth.isSignedIn]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -178,16 +181,27 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
     }
   };
 
+  const handleSaveApiKey = () => {
+    const next = googleDriveClient.saveConfig({
+      apiKey: apiKeyInput.trim(),
+      autoSync: autoSyncInput
+    });
+    setApiKeyInput(next.apiKey || '');
+    onConfigUpdated(next);
+  };
+
   const handleSignIn = async (forceAccountPicker = false) => {
     setAuthError(null);
     setIsConnecting(true);
     try {
       const updated = googleDriveClient.saveConfig({
         clientId: clientIdInput.trim(),
+        apiKey: apiKeyInput.trim(),
         autoSync: autoSyncInput
       });
       onConfigUpdated(updated);
       setClientIdInput(updated.clientId);
+      setApiKeyInput(updated.apiKey || '');
       await googleDriveClient.signIn({ interactive: true, forceAccountPicker });
       let latestConfig = googleDriveClient.getConfig();
       if (!latestConfig.rootFolderId) {
@@ -377,9 +391,51 @@ export const DriveSettingsModal: React.FC<DriveSettingsModalProps> = ({
                       {originCheck.compatible ? originCheck.origin : 'https://<host>.ts.net'}
                     </code>
                   </li>
+                  <li>
+                    <span className="text-slate-200 font-medium">Optional für öffentliche Teilen-Links ohne Login:</span>{' '}
+                    unter <em>Anmeldedaten</em> einen <span className="text-slate-200">API-Schlüssel</span> erstellen,
+                    auf diese Origin (HTTP-Referrer) und die{' '}
+                    <span className="text-slate-200">Google Drive API</span> einschränken und unten (oder als{' '}
+                    <code className="text-amber-300 bg-slate-950 px-1 py-0.5 rounded">VITE_GOOGLE_API_KEY</code>) hinterlegen.
+                  </li>
                 </ol>
               </div>
             )}
+          </div>
+
+          {/* Optional API Key for login-free public Drive share links */}
+          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+            <label className="block font-semibold text-slate-200">
+              Google Drive API-Key <span className="text-slate-500 font-normal">(optional, für öffentliche Teilen-Links ohne Login)</span>
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                onBlur={handleSaveApiKey}
+                placeholder={
+                  hasEnvDefaultApiKey
+                    ? 'Optional: Eigener API-Key (leer = Standard)'
+                    : 'AIzaSy...'
+                }
+                className="flex-1 min-w-0 h-9 bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 font-mono text-[11px] text-slate-100 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveApiKey}
+                className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium shrink-0"
+              >
+                Speichern
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {hasEnvDefaultApiKey
+                ? apiKeyInput.trim()
+                  ? 'Eigener API-Key aktiv. Feld leeren und speichern, um wieder den Standard zu nutzen.'
+                  : 'Feld leer lassen, um den hinterlegten Standard-API-Key zu verwenden.'
+                : 'Mit API-Key können Empfänger öffentlich freigegebene Drive-Ordner und -Skripte direkt ohne Google-Anmeldung öffnen.'}
+            </p>
           </div>
 
           {/* Account Sign In / Status */}

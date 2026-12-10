@@ -16,7 +16,8 @@ import {
   ChevronDown,
   GitBranch,
   CheckCircle2,
-  ArrowDown
+  ArrowDown,
+  Link2
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
 import { ProjectMeta } from '../services/libraryStorage';
@@ -46,6 +47,8 @@ interface HeaderProps {
   onExport3MF: () => void;
   onExportSCAD: () => void;
   onShare: () => void;
+  onOpenShareLink?: () => void;
+  isSharedSession?: boolean;
   toggleConsole: () => void;
   hasErrors: boolean;
   hasWarnings?: boolean;
@@ -76,6 +79,8 @@ export const Header: React.FC<HeaderProps> = ({
   onExport3MF,
   onExportSCAD,
   onShare,
+  onOpenShareLink,
+  isSharedSession = false,
   toggleConsole,
   hasErrors,
   hasWarnings,
@@ -83,8 +88,26 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [showExportMenu, setShowExportMenu] = React.useState(false);
 
-  const isGDrive = activeProjectMeta?.storageType === 'gdrive';
-  const isGitHub = activeProjectMeta?.storageType === 'github';
+  const canShareStlFiles = React.useMemo(() => {
+    try {
+      if (
+        typeof navigator === 'undefined' ||
+        typeof navigator.share !== 'function' ||
+        typeof navigator.canShare !== 'function' ||
+        typeof File === 'undefined'
+      ) {
+        return false;
+      }
+      return navigator.canShare({
+        files: [new File(['solid\nendsolid\n'], 'probe.stl', { type: 'model/stl' })]
+      });
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const isGDrive = !isSharedSession && activeProjectMeta?.storageType === 'gdrive';
+  const isGitHub = !isSharedSession && activeProjectMeta?.storageType === 'github';
   const syncStatus = isSyncing ? 'syncing' : activeProjectMeta?.syncStatus || 'local';
 
   const ghMeta = activeProjectMeta?.github;
@@ -155,7 +178,9 @@ export const Header: React.FC<HeaderProps> = ({
             title="Projekt wechseln oder verwalten"
             className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-slate-800/80 text-left min-w-0 max-w-full transition-colors group"
           >
-            {isGDrive ? (
+            {isSharedSession ? (
+              <Share2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            ) : isGDrive ? (
               <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             ) : isGitHub ? (
               <GitHubIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -188,6 +213,14 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'WASM Bereit'
                 : 'Laden...'}
             </span>
+            {isSharedSession && (
+              <>
+                <span className="text-slate-600 text-[10px]">•</span>
+                <span className="text-[10px] font-mono truncate text-cyan-300">
+                  Geteilt (Vorschau)
+                </span>
+              </>
+            )}
             {isGDrive && (
               <>
                 <span className="text-slate-600 text-[10px]">•</span>
@@ -414,18 +447,35 @@ export const Header: React.FC<HeaderProps> = ({
                   <span>Aktive Datei (.scad)</span>
                   <span className="text-[10px] text-slate-400 font-mono">Code</span>
                 </button>
-                <div className="h-[1px] bg-slate-800 my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    onShare();
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-cyan-300 flex items-center gap-2"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>Teilen / Slicer</span>
-                </button>
+                {(onOpenShareLink || canShareStlFiles) && (
+                  <div className="h-[1px] bg-slate-800 my-1" />
+                )}
+                {onOpenShareLink && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenShareLink();
+                      setShowExportMenu(false);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-slate-800 text-emerald-300 flex items-center gap-2 font-medium"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Projekt-Link teilen…</span>
+                  </button>
+                )}
+                {canShareStlFiles && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onShare();
+                      setShowExportMenu(false);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-slate-800 text-cyan-300 flex items-center gap-2"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>STL teilen / Slicer</span>
+                  </button>
+                )}
               </div>
             </>
           )}

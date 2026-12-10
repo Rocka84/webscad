@@ -15,6 +15,8 @@ import { SyncConflictModal } from './components/SyncConflictModal';
 import { GitHubSettingsModal } from './components/GitHubSettingsModal';
 import { GitHubRepoModal } from './components/GitHubRepoModal';
 import { GitHubSyncModal } from './components/GitHubSyncModal';
+import { ShareLinkModal } from './components/ShareLinkModal';
+import { GitHubIcon } from './components/GitHubIcon';
 import { TEMPLATES, Template } from './data/templates';
 import { openscadService, OpenScadParamSchema, RenderMode } from './services/openscad';
 import { useAnimationPlayer } from './hooks/useAnimationPlayer';
@@ -32,7 +34,9 @@ import {
   GitHubProjectStateRecord,
   ProjectMeta,
   ProjectStorageType,
-  SavedProjectKind
+  SavedProjectKind,
+  normalizeProjectMeta,
+  syncGitHubMetaFromWorkingTree
 } from './services/libraryStorage';
 import {
   GITHUB_CONFIG_STORAGE_KEY,
@@ -71,9 +75,21 @@ import {
 import { buildOpenScadImportSnippet, validateRelativePath } from './services/fileTreeUtils';
 import {
   exportSingleFile,
+  exportProjectAsZip,
   downloadBlob,
   resolveModelExportBaseName
 } from './services/projectExport';
+import {
+  ShareTarget,
+  parseShareLinkFromSearch,
+  shareViewToAppView,
+  stripShareParamsFromUrl
+} from './services/shareLinks';
+import {
+  LoadedSharedProject,
+  SharedLoadAuthRequiredError,
+  loadSharedProject
+} from './services/sharedProjectLoader';
 import {
   DriveAuthError,
   DriveAuthState,
@@ -105,7 +121,12 @@ import {
   Cloud,
   HardDrive,
   GitFork,
-  AlertTriangle
+  AlertTriangle,
+  Share2,
+  Link2,
+  RefreshCw,
+  Save,
+  LogIn
 } from 'lucide-react';
 
 type ViewMode = 'split' | 'code' | '3d' | 'customizer';
@@ -212,6 +233,23 @@ export function App() {
     pendingRemoteHead: GitHubPendingRemoteHead;
   } | null>(null);
 
+  // Shared Link Preview Session & Share Dialog state
+  const [sharedSession, setSharedSession] = useState<LoadedSharedProject | null>(null);
+  const [sharedLoadState, setSharedLoadState] = useState<{
+    status: 'loading' | 'auth-required' | 'error';
+    target: ShareTarget;
+    progressText: string;
+    errorMessage?: string;
+    authError?: SharedLoadAuthRequiredError;
+  } | null>(null);
+  const [shareModalContext, setShareModalContext] = useState<{
+    project: ProjectListItem | ProjectMeta | null;
+    files?: Record<string, ProjectFileContent>;
+    initialFilePath?: string;
+    sharedTargetFallback?: ShareTarget | null;
+  } | null>(null);
+  const [isSavingSharedProject, setIsSavingSharedProject] = useState(false);
+
   // Missing Include / Library state
   const [missingIncludes, setMissingIncludes] = useState<string[]>([]);
   const [isResolvingInclude, setIsResolvingInclude] = useState(false);
@@ -241,6 +279,10 @@ export function App() {
   activeFilePathRef.current = activeFilePath;
   const installedFontsRef = useRef<Record<string, Uint8Array>>(installedFonts);
   installedFontsRef.current = installedFonts;
+  const sharedSessionRef = useRef<LoadedSharedProject | null>(null);
+  sharedSessionRef.current = sharedSession;
+  const isWasmReadyRef = useRef(isWasmReady);
+  isWasmReadyRef.current = isWasmReady;
   const renderedStlCacheKeyRef = useRef<string>('');
   const handleExportStlRef = useRef<() => void>(() => {});
   const viewportRef = useRef<Viewport3DHandle | null>(null);
@@ -616,15 +658,22 @@ export function App() {
       let nextParamValues: Record<string, string> = {};
 
       if (companion) {
+        const matchedProfileKey = preferredProfile
+          ? companion.parameterSets[preferredProfile] !== undefined
+            ? preferredProfile
+            : Object.keys(companion.parameterSets).find(
+                (k) => k.toLowerCase() === preferredProfile.toLowerCase()
+              )
+          : undefined;
         if (
-          preferredProfile &&
-          preferredProfile !== DESIGN_DEFAULTS_ID &&
-          companion.parameterSets[preferredProfile]
+          matchedProfileKey &&
+          matchedProfileKey !== DESIGN_DEFAULTS_ID &&
+          companion.parameterSets[matchedProfileKey]
         ) {
-          nextProfile = preferredProfile;
+          nextProfile = matchedProfileKey;
           nextParamValues = preferredParamValues
             ? { ...preferredParamValues }
-            : { ...companion.parameterSets[preferredProfile] };
+            : { ...companion.parameterSets[matchedProfileKey] };
         } else if (preferredParamValues) {
           nextParamValues = { ...preferredParamValues };
         }
@@ -658,7 +707,7 @@ export function App() {
     if (fileSaveDebounceRef.current !== null) {
       window.clearTimeout(fileSaveDebounceRef.current);
       fileSaveDebounceRef.current = null;
-      if (activeProjectId && activeFilePath) {
+      if (activeProjectId && activeFilePath && !sharedSessionRef.current) {
         const updated = await projectRepository.saveFile(activeProjectId, activeFilePath, code);
         if (updated) {
           setActiveProjectMeta(updated);
@@ -848,9 +897,10 @@ export function App() {
   }, [activeProjectMeta?.storageType, driveConfig.lastUserEmail, driveConfig.rootFolderId]);
 
   // Warn user & allow blocking window close whenever ANY GitHub project has uncommitted/unpushed work
+  // (Skipped during ephemeral shared-link preview sessions so guest tabs close cleanly)
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (!hasAnyUnsyncedGitHubRef.current) return;
+      if (sharedSessionRef.current || !hasAnyUnsyncedGitHubRef.current) return;
       void flushPendingFileSaveRef.current();
       e.preventDefault();
       e.returnValue = '';
@@ -859,14 +909,28 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
-  // Update document title to clearly highlight unsynced GitHub projects
+  // Update document title to highlight shared previews or unsynced GitHub projects
   useEffect(() => {
-    if (hasAnyUnsyncedGitHub) {
+    if (sharedSession) {
+      document.title = `${sharedSession.displayName} (Geteilt) — WebSCAD`;
+    } else if (hasAnyUnsyncedGitHub) {
       document.title = `● ${projectDisplayName} (nicht gepusht) — WebSCAD`;
     } else {
       document.title = `${projectDisplayName} — WebSCAD`;
     }
-  }, [hasAnyUnsyncedGitHub, projectDisplayName]);
+  }, [sharedSession, hasAnyUnsyncedGitHub, projectDisplayName]);
+
+  // Preload GIS whenever the shared-link auth screen requires Google Drive sign-in
+  useEffect(() => {
+    const needsDriveGis =
+      sharedLoadState?.status === 'auth-required' &&
+      sharedLoadState.target.source === 'gdrive' &&
+      checkOAuthOriginCompatibility().compatible &&
+      (typeof navigator === 'undefined' || navigator.onLine);
+    if (needsDriveGis && !googleDriveClient.isGisLoaded()) {
+      googleDriveClient.preloadGis().catch(() => {});
+    }
+  }, [sharedLoadState]);
 
   // Keep activeGitHubState synchronized with active GitHub project & perform rate-limited read-only status check
   useEffect(() => {
@@ -966,7 +1030,135 @@ export function App() {
     [handleSyncProject]
   );
 
-  // Coordinated initialization from IndexedDB + LocalStorage
+  const clearShareParamsAndSession = useCallback(() => {
+    setSharedSession(null);
+    setSharedLoadState(null);
+    if (typeof window !== 'undefined') {
+      const cleaned = stripShareParamsFromUrl();
+      if (cleaned !== window.location.href) {
+        window.history.replaceState(null, '', cleaned);
+      }
+    }
+  }, []);
+
+  const activateLoadedSharedProject = useCallback(
+    (loaded: LoadedSharedProject, libsOverride?: Record<string, string>) => {
+      const now = Date.now();
+      const ephemeralMeta: ProjectMeta = {
+        id: '',
+        name: loaded.displayName,
+        kind: loaded.target.source === 'github' ? 'github' : 'folder',
+        storageType: 'browser',
+        fileCount: Object.keys(loaded.files).length,
+        scadCount: countScadFiles(loaded.files),
+        activeFilePath: loaded.activeFilePath,
+        createdAt: now,
+        updatedAt: now,
+        syncStatus: 'local'
+      };
+
+      const targetView = shareViewToAppView(loaded.target.view);
+      setViewMode(targetView);
+      if (loaded.target.view === 'customizer') {
+        setIsSidebarOpen(false);
+      }
+
+      setActiveGitHubState(null);
+      setSharedSession(loaded);
+      setSharedLoadState(null);
+
+      const applied = applyActivatedProject(
+        ephemeralMeta,
+        loaded.files,
+        loaded.activeFilePath,
+        loaded.target.preset
+      );
+
+      if (loaded.requestedFileMissing && loaded.target.file) {
+        showToast(
+          `Hinweis: „${loaded.target.file}“ nicht gefunden — „${loaded.activeFilePath}“ geöffnet`
+        );
+      }
+
+      if (initialRenderDone.current && isWasmReadyRef.current) {
+        const libsToUse = libsOverride || installedLibraries;
+        handleRender(
+          applied.mainContent,
+          loaded.files,
+          libsToUse,
+          applied.targetPath,
+          applied.nextParamValues
+        );
+        extractParamsForFile(
+          applied.mainContent,
+          loaded.files,
+          libsToUse,
+          applied.targetPath
+        );
+      }
+    },
+    [applyActivatedProject, extractParamsForFile, handleRender, installedLibraries, showToast]
+  );
+
+  const startLoadingShareTarget = useCallback(
+    async (target: ShareTarget, libsOverride?: Record<string, string>) => {
+      animationPauseRef.current();
+      const targetView = shareViewToAppView(target.view);
+      setViewMode(targetView);
+      if (target.view === 'customizer') {
+        setIsSidebarOpen(false);
+      }
+
+      setSharedLoadState({
+        status: 'loading',
+        target,
+        progressText:
+          target.source === 'github'
+            ? `Lade GitHub-Projekt ${target.owner}/${target.repo}…`
+            : 'Lade Projekt von Google Drive…'
+      });
+
+      try {
+        const loaded = await loadSharedProject(target, {
+          onProgress: (stage, done, total) => {
+            const countText =
+              total !== undefined && total > 0 && done !== undefined
+                ? ` (${done}/${total})`
+                : '';
+            setSharedLoadState((prev) =>
+              prev && prev.status === 'loading'
+                ? { ...prev, progressText: `${stage}${countText}` }
+                : prev
+            );
+          }
+        });
+        activateLoadedSharedProject(loaded, libsOverride);
+        showToast(
+          `Geteiltes Projekt „${loaded.displayName}“ geladen (${Object.keys(loaded.files).length} Dateien)`
+        );
+      } catch (err: unknown) {
+        if (err instanceof SharedLoadAuthRequiredError) {
+          setSharedLoadState({
+            status: 'auth-required',
+            target,
+            progressText: '',
+            authError: err
+          });
+          return;
+        }
+        setSharedLoadState({
+          status: 'error',
+          target,
+          progressText: '',
+          errorMessage:
+            err instanceof Error ? err.message : 'Geteiltes Projekt konnte nicht geladen werden.'
+        });
+      }
+    },
+    [activateLoadedSharedProject, showToast]
+  );
+
+  // Coordinated initialization from IndexedDB + LocalStorage (+ optional URL Share Link)
   useEffect(() => {
     async function initStorage() {
       try {
@@ -979,6 +1171,11 @@ export function App() {
         setInstalledLibraries(libs);
         setInstalledFonts(fonts);
         openscadService.setFonts(fonts);
+
+        const initialShareTarget =
+          typeof window !== 'undefined'
+            ? parseShareLinkFromSearch(window.location.search)
+            : null;
 
         const savedCode =
           localStorage.getItem('webscad_current_code') ||
@@ -997,7 +1194,11 @@ export function App() {
           setSplitOrientation(savedSplitOrientation);
         }
 
-        if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        if (
+          typeof window !== 'undefined' &&
+          window.innerWidth >= 1024 &&
+          initialShareTarget?.view !== 'customizer'
+        ) {
           setIsSidebarOpen(savedSidebarOpen !== 'false');
         } else {
           setIsSidebarOpen(false);
@@ -1051,8 +1252,8 @@ export function App() {
           resolvedProjectId = migratedMeta.id;
         }
 
-        // Always-project boot: convert standalone code/template into a real Browser project
-        if (list.length === 0) {
+        // Always-project boot unless booting straight into a shared link preview
+        if (list.length === 0 && !initialShareTarget) {
           const bootName = savedName || 'MeineBox';
           const bootCode = savedCode || TEMPLATES[0].code;
           const bootPath = savedFilePath || 'main.scad';
@@ -1068,6 +1269,11 @@ export function App() {
         }
 
         setProjectsList(list);
+
+        if (initialShareTarget) {
+          await startLoadingShareTarget(initialShareTarget, libs);
+          return;
+        }
 
         const targetMeta =
           (resolvedProjectId ? list.find((p) => p.id === resolvedProjectId) : undefined) || list[0];
@@ -1131,8 +1337,9 @@ export function App() {
   }, [applyActivatedProject]);
 
   // Persist workspace metadata to LocalStorage once initialization completed
+  // (Skipped while previewing a shared link so user's saved session stays untouched)
   useEffect(() => {
-    if (!isStorageReady) return;
+    if (!isStorageReady || sharedSession) return;
     try {
       localStorage.setItem('webscad_current_code', code);
       localStorage.setItem('webscad_current_name', projectDisplayName);
@@ -1166,7 +1373,8 @@ export function App() {
     activeFilePath,
     activeProjectId,
     splitOrientation,
-    isSidebarOpen
+    isSidebarOpen,
+    sharedSession
   ]);
 
   // WASM ready listener
@@ -1201,42 +1409,44 @@ export function App() {
       setCode(newCode);
 
       let nextFiles = projectFiles;
-      if (activeProjectId && activeFilePath) {
+      if (activeFilePath && (activeProjectId || sharedSessionRef.current)) {
         nextFiles = { ...projectFiles, [activeFilePath]: newCode };
         setProjectFiles(nextFiles);
 
-        if (fileSaveDebounceRef.current !== null) {
-          window.clearTimeout(fileSaveDebounceRef.current);
-        }
-        const targetProjectId = activeProjectId;
-        const targetPath = activeFilePath;
-        const isDriveProject = activeProjectMetaRef.current?.storageType === 'gdrive';
-
-        fileSaveDebounceRef.current = window.setTimeout(async () => {
-          fileSaveDebounceRef.current = null;
-          try {
-            const updatedMeta = await projectRepository.saveFile(
-              targetProjectId,
-              targetPath,
-              newCode
-            );
-            if (updatedMeta) {
-              if (targetProjectId === activeProjectIdRef.current) {
-                setActiveProjectMeta(updatedMeta);
-              }
-              setProjectsList((prev) =>
-                prev.map((p) =>
-                  p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p
-                )
-              );
-            }
-            if (isDriveProject) {
-              scheduleAutoSync(targetProjectId);
-            }
-          } catch (e) {
-            console.error('Failed to save file:', e);
+        if (activeProjectId && !sharedSessionRef.current) {
+          if (fileSaveDebounceRef.current !== null) {
+            window.clearTimeout(fileSaveDebounceRef.current);
           }
-        }, 450);
+          const targetProjectId = activeProjectId;
+          const targetPath = activeFilePath;
+          const isDriveProject = activeProjectMetaRef.current?.storageType === 'gdrive';
+
+          fileSaveDebounceRef.current = window.setTimeout(async () => {
+            fileSaveDebounceRef.current = null;
+            try {
+              const updatedMeta = await projectRepository.saveFile(
+                targetProjectId,
+                targetPath,
+                newCode
+              );
+              if (updatedMeta) {
+                if (targetProjectId === activeProjectIdRef.current) {
+                  setActiveProjectMeta(updatedMeta);
+                }
+                setProjectsList((prev) =>
+                  prev.map((p) =>
+                    p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p
+                  )
+                );
+              }
+              if (isDriveProject) {
+                scheduleAutoSync(targetProjectId);
+              }
+            } catch (e) {
+              console.error('Failed to save file:', e);
+            }
+          }, 450);
+        }
       }
 
       if (extractDebounceRef.current !== null) {
@@ -1261,7 +1471,7 @@ export function App() {
     (newSets: Record<string, Record<string, string>>) => {
       setParameterSets(newSets);
 
-      if (activeProjectId && activeFilePath) {
+      if (activeFilePath && (activeProjectId || sharedSessionRef.current)) {
         const targetJsonPath = companionJsonPath || activeFilePath.replace(/\.scad$/i, '.json');
         const jsonStr = JSON.stringify(
           {
@@ -1273,24 +1483,26 @@ export function App() {
         );
         setCompanionJsonPath(targetJsonPath);
         setProjectFiles((prev) => ({ ...prev, [targetJsonPath]: jsonStr }));
-        projectRepository
-          .saveFile(activeProjectId, targetJsonPath, jsonStr)
-          .then((updatedMeta) => {
-            if (updatedMeta) {
-              if (updatedMeta.id === activeProjectIdRef.current) {
-                setActiveProjectMeta(updatedMeta);
+        if (activeProjectId && !sharedSessionRef.current) {
+          projectRepository
+            .saveFile(activeProjectId, targetJsonPath, jsonStr)
+            .then((updatedMeta) => {
+              if (updatedMeta) {
+                if (updatedMeta.id === activeProjectIdRef.current) {
+                  setActiveProjectMeta(updatedMeta);
+                }
+                setProjectsList((prev) =>
+                  prev.map((p) =>
+                    p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p
+                  )
+                );
+                if (updatedMeta.storageType === 'gdrive') {
+                  scheduleAutoSync(updatedMeta.id);
+                }
               }
-              setProjectsList((prev) =>
-                prev.map((p) =>
-                  p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p
-                )
-              );
-              if (updatedMeta.storageType === 'gdrive') {
-                scheduleAutoSync(updatedMeta.id);
-              }
-            }
-          })
-          .catch(console.error);
+            })
+            .catch(console.error);
+        }
       }
     },
     [activeProjectId, activeFilePath, companionJsonPath, scheduleAutoSync]
@@ -1316,7 +1528,7 @@ export function App() {
   // Auto-render & extract Customizer parameters once WASM and storage are ready
   const initialRenderDone = useRef(false);
   useEffect(() => {
-    if (isWasmReady && isStorageReady && !initialRenderDone.current) {
+    if (isWasmReady && isStorageReady && !sharedLoadState && !initialRenderDone.current) {
       initialRenderDone.current = true;
       handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
       extractParamsForFile(code, projectFiles, installedLibraries, activeFilePath);
@@ -1324,6 +1536,7 @@ export function App() {
   }, [
     isWasmReady,
     isStorageReady,
+    sharedLoadState,
     handleRender,
     extractParamsForFile,
     code,
@@ -1412,7 +1625,7 @@ export function App() {
     if (rawContent === undefined) return;
     const fileContent = fileContentToString(rawContent);
 
-    if (activeProjectId) {
+    if (activeProjectId && !sharedSessionRef.current) {
       const updatedMeta = await projectRepository.updateMeta(activeProjectId, {
         activeFilePath: selectedPath,
         updatedAt: Date.now()
@@ -1463,7 +1676,7 @@ export function App() {
     };
     setProjectFiles(nextFiles);
 
-    if (activeProjectId) {
+    if (activeProjectId && !sharedSessionRef.current) {
       const updatedMeta = await projectRepository.saveFile(activeProjectId, targetPath, defaultContent);
       if (updatedMeta) {
         setActiveProjectMeta(updatedMeta);
@@ -1477,7 +1690,7 @@ export function App() {
     }
 
     if (/\.scad$/i.test(targetPath)) {
-      if (activeProjectId) {
+      if (activeProjectId && !sharedSessionRef.current) {
         await projectRepository.updateMeta(activeProjectId, { activeFilePath: targetPath });
       }
       setParamDefs([]);
@@ -1496,6 +1709,25 @@ export function App() {
   // Rename a file inside the active project
   const handleRenameFileInProject = async (oldPath: string, newPath: string) => {
     await flushPendingFileSave();
+    if (sharedSessionRef.current) {
+      if (projectFiles[oldPath] === undefined) return;
+      const nextFiles = { ...projectFiles };
+      nextFiles[newPath] = nextFiles[oldPath];
+      delete nextFiles[oldPath];
+      setProjectFiles(nextFiles);
+      if (activeFilePath === oldPath) {
+        const updatedCode = fileContentToString(nextFiles[newPath]);
+        setActiveFilePath(newPath);
+        setCode(updatedCode);
+        const companion = findCompanionPresetJson(newPath, nextFiles);
+        setParameterSets(companion ? companion.parameterSets : {});
+        setCompanionJsonPath(companion ? companion.jsonPath : '');
+        handleRender(updatedCode, nextFiles, installedLibraries, newPath, activeParamValues);
+        extractParamsForFile(updatedCode, nextFiles, installedLibraries, newPath);
+      }
+      showToast(`Umbenannt zu "${newPath}"`);
+      return;
+    }
     if (!activeProjectId) return;
 
     const res = await projectRepository.renameFile(activeProjectId, oldPath, newPath);
@@ -1530,6 +1762,28 @@ export function App() {
       return;
     }
     await flushPendingFileSave();
+    if (sharedSessionRef.current) {
+      const nextFiles = { ...projectFiles };
+      delete nextFiles[relPath];
+      setProjectFiles(nextFiles);
+      if (activeFilePath === relPath) {
+        const fallbackPath = pickDefaultScadPath(nextFiles);
+        if (fallbackPath && nextFiles[fallbackPath] !== undefined) {
+          const nextCode = fileContentToString(nextFiles[fallbackPath]);
+          setActiveFilePath(fallbackPath);
+          setCode(nextCode);
+          const companion = findCompanionPresetJson(fallbackPath, nextFiles);
+          setParameterSets(companion ? companion.parameterSets : {});
+          setCompanionJsonPath(companion ? companion.jsonPath : '');
+          setActiveProfile(DESIGN_DEFAULTS_ID);
+          setActiveParamValues({});
+          handleRender(nextCode, nextFiles, installedLibraries, fallbackPath, {});
+          extractParamsForFile(nextCode, nextFiles, installedLibraries, fallbackPath);
+        }
+      }
+      showToast(`"${relPath}" gelöscht`);
+      return;
+    }
     if (!activeProjectId) return;
 
     const res = await projectRepository.deleteFile(activeProjectId, relPath);
@@ -1576,7 +1830,7 @@ export function App() {
   // Add selected local files (.scad, .stl, .json, assets) into the currently active project
   const handleAddFilesToActiveProject = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
-    if (files.length === 0 || !activeProjectId) return;
+    if (files.length === 0 || (!activeProjectId && !sharedSessionRef.current)) return;
 
     await flushPendingFileSave();
     const addedMap: Record<string, ProjectFileContent> = {};
@@ -1604,14 +1858,16 @@ export function App() {
     };
     setProjectFiles(mergedFiles);
 
-    const updatedMeta = await projectRepository.saveFiles(activeProjectId, addedMap);
-    if (updatedMeta) {
-      setActiveProjectMeta(updatedMeta);
-      setProjectsList((prev) =>
-        prev.map((p) => (p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p))
-      );
-      if (updatedMeta.storageType === 'gdrive') {
-        scheduleAutoSync(updatedMeta.id);
+    if (activeProjectId && !sharedSessionRef.current) {
+      const updatedMeta = await projectRepository.saveFiles(activeProjectId, addedMap);
+      if (updatedMeta) {
+        setActiveProjectMeta(updatedMeta);
+        setProjectsList((prev) =>
+          prev.map((p) => (p.id === updatedMeta.id ? { ...updatedMeta, isRemoteOnly: false } : p))
+        );
+        if (updatedMeta.storageType === 'gdrive') {
+          scheduleAutoSync(updatedMeta.id);
+        }
       }
     }
 
@@ -1635,7 +1891,9 @@ export function App() {
 
     if (firstAddedScad) {
       const nextCode = fileContentToString(mergedFiles[firstAddedScad]);
-      await projectRepository.updateMeta(activeProjectId, { activeFilePath: firstAddedScad });
+      if (activeProjectId && !sharedSessionRef.current) {
+        await projectRepository.updateMeta(activeProjectId, { activeFilePath: firstAddedScad });
+      }
       setActiveFilePath(firstAddedScad);
       setCode(nextCode);
       handleRender(nextCode, mergedFiles, installedLibraries, firstAddedScad, {});
@@ -1717,6 +1975,7 @@ export function App() {
         });
 
         await refreshProjectsList(false);
+        clearShareParamsAndSession();
         const applied = applyActivatedProject(created.meta, created.files);
         showToast(
           `Projekt "${created.meta.name}" in ${
@@ -1769,13 +2028,15 @@ export function App() {
     const mainRelPath = pickDefaultScadPath(newFilesMap);
     if (!mainRelPath) {
       // No .scad in drop: treat as asset / preset addition to active project
-      if (Object.keys(newFilesMap).length > 0 && activeProjectId) {
+      if (Object.keys(newFilesMap).length > 0 && (activeProjectId || sharedSessionRef.current)) {
         const mergedFiles = { ...projectFiles, ...newFilesMap };
         setProjectFiles(mergedFiles);
-        const updated = await projectRepository.saveFiles(activeProjectId, newFilesMap);
-        if (updated) {
-          setActiveProjectMeta(updated);
-          if (updated.storageType === 'gdrive') scheduleAutoSync(updated.id);
+        if (activeProjectId && !sharedSessionRef.current) {
+          const updated = await projectRepository.saveFiles(activeProjectId, newFilesMap);
+          if (updated) {
+            setActiveProjectMeta(updated);
+            if (updated.storageType === 'gdrive') scheduleAutoSync(updated.id);
+          }
         }
         const addedCount = Object.keys(newFilesMap).length;
         showToast(
@@ -1871,6 +2132,7 @@ export function App() {
       await projectRepository.updateMeta(loaded.meta.id, { updatedAt: Date.now() });
       await refreshProjectsList(false);
 
+      clearShareParamsAndSession();
       const applied = applyActivatedProject(loaded.meta, loaded.files);
       setIsProjectsHubOpen(false);
       showToast(
@@ -1919,6 +2181,7 @@ export function App() {
       activeFilePath: 'main.scad'
     });
     await refreshProjectsList(false);
+    clearShareParamsAndSession();
     const applied = applyActivatedProject(created.meta, created.files);
     showToast(`Projekt "${created.meta.name}" angelegt`);
     handleRender(applied.mainContent, created.files, installedLibraries, applied.targetPath, {});
@@ -1940,6 +2203,7 @@ export function App() {
       activeFilePath: 'main.scad'
     });
     await refreshProjectsList(false);
+    clearShareParamsAndSession();
     const applied = applyActivatedProject(created.meta, created.files);
     showToast(`Vorlage "${created.meta.name}" erstellt`);
     handleRender(applied.mainContent, created.files, installedLibraries, applied.targetPath, {});
@@ -1948,6 +2212,15 @@ export function App() {
 
   const handleExportProjectZip = async (itemOrActive?: ProjectListItem | null) => {
     await flushPendingFileSave();
+    if (!itemOrActive && sharedSessionRef.current) {
+      try {
+        const res = await exportProjectAsZip(projectDisplayName, projectFiles);
+        showToast(`Exportiert: ${res.filename} (${res.fileCount} Dateien)`);
+      } catch (err: unknown) {
+        alert(`ZIP-Export fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
     const target: ProjectListItem | ProjectMeta | null = itemOrActive || activeProjectMeta;
     if (!target) return;
 
@@ -2133,6 +2406,7 @@ export function App() {
     try {
       const res = await githubSyncService.importRepoAsProject(options);
       await refreshProjectsList(false);
+      clearShareParamsAndSession();
       setActiveGitHubState(res.gitState);
       const applied = applyActivatedProject(res.meta, res.files);
       showToast(
@@ -2159,6 +2433,248 @@ export function App() {
     } finally {
       setIsGitHubBusy(false);
     }
+  };
+
+  // --- Shared Link Preview Actions (Exit / Save to IndexedDB / Open Share Builder) ---
+  const matchingLocalProjectForShared = useMemo(() => {
+    if (!sharedSession) return null;
+    if (sharedSession.target.source === 'github') {
+      const gh = sharedSession.resolvedGitHub;
+      const targetOwner = (gh?.owner || sharedSession.target.owner).toLowerCase();
+      const targetRepo = (gh?.repo || sharedSession.target.repo).toLowerCase();
+      const targetBranch = (gh?.branch || sharedSession.target.ref || '').toLowerCase();
+      return (
+        projectsList.find(
+          (p) =>
+            p.storageType === 'github' &&
+            p.github &&
+            p.github.owner.toLowerCase() === targetOwner &&
+            p.github.repo.toLowerCase() === targetRepo &&
+            (!targetBranch || p.github.branch.toLowerCase() === targetBranch)
+        ) || null
+      );
+    }
+    const targetDriveId = sharedSession.target.driveId;
+    return (
+      projectsList.find(
+        (p) => p.storageType === 'gdrive' && p.driveFolderId === targetDriveId
+      ) || null
+    );
+  }, [sharedSession, projectsList]);
+
+  const exitSharedSession = useCallback(
+    async (restoreLocalProject = true) => {
+      animationPauseRef.current();
+      clearShareParamsAndSession();
+      if (!restoreLocalProject) return;
+
+      const list = await refreshProjectsList(false);
+      const savedActiveProjectId =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('webscad_active_project_id') || ''
+          : '';
+      const targetMeta =
+        (savedActiveProjectId ? list.find((p) => p.id === savedActiveProjectId) : undefined) ||
+        list[0];
+
+      if (targetMeta) {
+        const loaded = await projectRepository.openProject(targetMeta);
+        if (loaded) {
+          const applied = applyActivatedProject(loaded.meta, loaded.files);
+          if (isWasmReadyRef.current) {
+            initialRenderDone.current = true;
+            handleRender(
+              applied.mainContent,
+              loaded.files,
+              installedLibraries,
+              applied.targetPath,
+              applied.nextParamValues
+            );
+            extractParamsForFile(
+              applied.mainContent,
+              loaded.files,
+              installedLibraries,
+              applied.targetPath
+            );
+          }
+          return;
+        }
+      }
+
+      const fallback = await projectRepository.createProject({
+        name: 'MeineBox',
+        storageType: 'browser',
+        kind: 'template',
+        files: { 'main.scad': TEMPLATES[0].code },
+        activeFilePath: 'main.scad'
+      });
+      await refreshProjectsList(false);
+      const applied = applyActivatedProject(fallback.meta, fallback.files);
+      if (isWasmReadyRef.current) {
+        initialRenderDone.current = true;
+        handleRender(applied.mainContent, fallback.files, installedLibraries, applied.targetPath, {});
+        extractParamsForFile(
+          applied.mainContent,
+          fallback.files,
+          installedLibraries,
+          applied.targetPath
+        );
+      }
+    },
+    [
+      applyActivatedProject,
+      clearShareParamsAndSession,
+      extractParamsForFile,
+      handleRender,
+      installedLibraries,
+      refreshProjectsList
+    ]
+  );
+
+  const handleSaveSharedProject = async (saveMode: 'browser' | 'github') => {
+    const currentShared = sharedSessionRef.current;
+    if (!currentShared) return;
+
+    animationPauseRef.current();
+    setIsSavingSharedProject(true);
+    try {
+      const filesSnapshot = { ...projectFiles };
+      if (saveMode === 'github' && currentShared.resolvedGitHub) {
+        const gh = currentShared.resolvedGitHub;
+        const now = Date.now();
+        const projectId = makeProjectId(currentShared.displayName);
+        const headFiles = { ...currentShared.remoteFilesSnapshot };
+        const headShas = { ...gh.blobShas };
+        const gitState: GitHubProjectStateRecord = {
+          id: projectId,
+          headFiles,
+          headShas,
+          remoteBaseFiles: { ...headFiles },
+          remoteBaseShas: { ...headShas },
+          unpushedCommits: []
+        };
+        const baseMeta = normalizeProjectMeta({
+          id: projectId,
+          name: currentShared.displayName,
+          kind: 'github',
+          storageType: 'github',
+          fileCount: Object.keys(filesSnapshot).length,
+          scadCount: countScadFiles(filesSnapshot),
+          activeFilePath: activeFilePath || currentShared.activeFilePath,
+          createdAt: now,
+          updatedAt: now,
+          lastSyncedAt: now,
+          github: {
+            owner: gh.owner,
+            repo: gh.repo,
+            branch: gh.branch,
+            ...(gh.subPath ? { subPath: gh.subPath } : {}),
+            isPrivate: gh.isPrivate,
+            htmlUrl: gh.htmlUrl,
+            baseCommitSha: gh.commitSha,
+            baseTreeSha: gh.treeSha,
+            remoteHeadSha: gh.commitSha,
+            remoteBehindBy: 0,
+            remoteState: 'up-to-date',
+            uncommittedCount: 0,
+            unpushedCount: 0,
+            lastCheckedAt: now,
+            canPush: gh.canPush
+          }
+        });
+        const syncedMeta = syncGitHubMetaFromWorkingTree(baseMeta, filesSnapshot, gitState);
+        await savedProjectsStorage.saveProject(syncedMeta, filesSnapshot);
+        await githubProjectStateStorage.save(gitState);
+        clearShareParamsAndSession();
+        setActiveGitHubState(gitState);
+        await refreshProjectsList(false);
+        applyActivatedProject(
+          syncedMeta,
+          filesSnapshot,
+          activeFilePath,
+          activeProfile,
+          activeParamValues
+        );
+        showToast(`GitHub-Projekt „${syncedMeta.name}“ gespeichert`);
+        return;
+      }
+
+      const created = await projectRepository.createProject({
+        name: currentShared.displayName,
+        storageType: 'browser',
+        kind: currentShared.target.source === 'github' ? 'github' : 'folder',
+        files: filesSnapshot,
+        activeFilePath: activeFilePath || currentShared.activeFilePath
+      });
+      clearShareParamsAndSession();
+      await refreshProjectsList(false);
+      applyActivatedProject(
+        created.meta,
+        created.files,
+        activeFilePath,
+        activeProfile,
+        activeParamValues
+      );
+      showToast(`„${created.meta.name}“ im Browser gespeichert`);
+    } catch (err: unknown) {
+      alert(
+        `Projekt konnte nicht gespeichert werden: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setIsSavingSharedProject(false);
+    }
+  };
+
+  const handleOpenShareActiveProject = async (explicitFilePath?: string) => {
+    if (sharedSessionRef.current) {
+      setShareModalContext({
+        project: activeProjectMetaRef.current,
+        files: projectFiles,
+        initialFilePath: explicitFilePath || activeFilePath,
+        sharedTargetFallback: sharedSessionRef.current.target
+      });
+      return;
+    }
+    await flushPendingFileSave();
+    setShareModalContext({
+      project: activeProjectMetaRef.current
+        ? { ...activeProjectMetaRef.current, isRemoteOnly: false }
+        : null,
+      files: projectFiles,
+      initialFilePath: explicitFilePath || activeFilePath
+    });
+  };
+
+  const handleOpenShareForProject = async (item: ProjectListItem, explicitFilePath?: string) => {
+    setIsProjectsHubOpen(false);
+    if (sharedSessionRef.current && !item.id) {
+      setShareModalContext({
+        project: activeProjectMeta,
+        files: projectFiles,
+        initialFilePath: explicitFilePath || activeFilePath,
+        sharedTargetFallback: sharedSessionRef.current.target
+      });
+      return;
+    }
+    if (item.id === activeProjectId && !sharedSessionRef.current) {
+      await flushPendingFileSave();
+      setShareModalContext({
+        project: { ...item },
+        files: projectFiles,
+        initialFilePath: explicitFilePath || activeFilePath
+      });
+      return;
+    }
+    let loadedFiles: Record<string, ProjectFileContent> | undefined;
+    if (!item.isRemoteOnly) {
+      const rec = await savedProjectsStorage.getProject(item.id).catch(() => null);
+      if (rec) loadedFiles = rec.files;
+    }
+    setShareModalContext({
+      project: item,
+      files: loadedFiles,
+      initialFilePath: explicitFilePath || item.activeFilePath
+    });
   };
 
   const handleLinkGitHubProject = async (
@@ -2935,11 +3451,95 @@ export function App() {
         onExport3MF={handleExport3MF}
         onExportSCAD={handleExportSCAD}
         onShare={handleShare}
+        onOpenShareLink={() => void handleOpenShareActiveProject()}
+        isSharedSession={Boolean(sharedSession)}
         toggleConsole={() => setIsConsoleOpen(!isConsoleOpen)}
         hasErrors={hasErrors}
         hasWarnings={hasWarnings}
         durationMs={durationMs}
       />
+
+      {/* Shared Link Preview Banner */}
+      {sharedSession && (
+        <div className="bg-cyan-500/15 border-b border-cyan-500/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
+          <div className="flex items-center gap-2 min-w-0">
+            {sharedSession.target.source === 'github' ? (
+              <GitHubIcon className="w-4 h-4 text-emerald-300 shrink-0" />
+            ) : (
+              <Cloud className="w-4 h-4 text-cyan-300 shrink-0" />
+            )}
+            <div className="text-slate-200 truncate">
+              <span className="font-semibold text-cyan-200">Geteiltes Projekt:</span>{' '}
+              <strong className="font-mono text-slate-100">
+                {sharedSession.target.source === 'github'
+                  ? `${sharedSession.resolvedGitHub?.owner || sharedSession.target.owner}/${
+                      sharedSession.resolvedGitHub?.repo || sharedSession.target.repo
+                    } @ ${sharedSession.resolvedGitHub?.branch || sharedSession.target.ref || 'main'}`
+                  : sharedSession.resolvedDrive?.name || sharedSession.displayName}
+              </strong>
+              <span className="hidden sm:inline text-slate-400"> (temporäre Vorschau)</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {matchingLocalProjectForShared && (
+              <button
+                type="button"
+                onClick={() => void handleOpenProjectFromHub(matchingLocalProjectForShared)}
+                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/35 font-semibold rounded-lg text-[11px]"
+              >
+                Lokale Kopie öffnen
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isSavingSharedProject}
+              onClick={() => void handleSaveSharedProject('browser')}
+              className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-[11px] flex items-center gap-1 disabled:opacity-50"
+            >
+              {isSavingSharedProject ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Save className="w-3 h-3" />
+              )}
+              <span>
+                {sharedSession.target.source === 'github'
+                  ? 'Im Browser speichern'
+                  : 'Als eigenes Projekt speichern'}
+              </span>
+            </button>
+            {sharedSession.target.source === 'github' && sharedSession.resolvedGitHub && (
+              <button
+                type="button"
+                disabled={isSavingSharedProject}
+                onClick={() => void handleSaveSharedProject('github')}
+                className="px-2.5 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 font-semibold rounded-lg text-[11px] flex items-center gap-1 disabled:opacity-50"
+              >
+                <GitHubIcon className="w-3 h-3" />
+                <span>Als GitHub-Projekt</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void startLoadingShareTarget(sharedSession.target)}
+              title="Neu vom Link laden"
+              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] flex items-center gap-1"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span className="hidden sm:inline">Neu laden</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void exitSharedSession(true)}
+              title="Geteilte Ansicht beenden"
+              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] flex items-center gap-1"
+            >
+              <X className="w-3 h-3" />
+              <span>Beenden</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Google Drive Session Expired Banner */}
       {driveAuthExpiredNotice && (
@@ -3128,12 +3728,6 @@ export function App() {
             if (content !== undefined) exportSingleFile(relPath, content);
           }}
           onAddFilesClick={() => addFilesInputRef.current?.click()}
-          onOpenProjectsHub={() => {
-            setIsProjectsHubOpen(true);
-            if (googleDriveClient.isSignedIn() && driveConfig.rootFolderId && navigator.onLine) {
-              refreshProjectsList(true);
-            }
-          }}
           onSyncNow={() => handleSyncProject(activeProjectId)}
           onMoveProject={() => {
             if (activeProjectMeta) {
@@ -3156,6 +3750,9 @@ export function App() {
               void handleDiscardGitHubPaths(activeProjectId, [relPath]);
             }
           }}
+          isSharedSession={Boolean(sharedSession)}
+          onShareProject={() => void handleOpenShareActiveProject()}
+          onShareFile={(relPath) => void handleOpenShareActiveProject(relPath)}
         />
 
         {/* Main Editor & Viewport Area */}
@@ -3217,6 +3814,8 @@ export function App() {
                     <Customizer
                       paramDefs={paramDefs}
                       isLoadingParams={isLoadingParams}
+                      isRendering={isRendering}
+                      isWasmReady={isWasmReady}
                       projectName={activeFileBaseName}
                       companionJsonPath={companionJsonPath}
                       onRender={(overrideVals) =>
@@ -3228,6 +3827,7 @@ export function App() {
                           overrideVals ?? activeParamValues
                         )
                       }
+                      onExportSTL={handleExportSTL}
                       parameterSets={parameterSets}
                       onParameterSetsChange={handleParameterSetsChange}
                       activeProfile={activeProfile}
@@ -3317,6 +3917,171 @@ export function App() {
         }}
         durationMs={durationMs}
       />
+
+      {/* Shared Link Loading / Auth / Error Overlay (z-40 stays strictly below z-50 settings modals) */}
+      {sharedLoadState && (
+        <div className="fixed inset-x-0 top-[var(--app-offset-top,0px)] h-[var(--app-height,100dvh)] z-40 flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-5 space-y-4 text-xs">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  sharedLoadState.target.source === 'github'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-cyan-500/20 text-cyan-300'
+                }`}
+              >
+                {sharedLoadState.target.source === 'github' ? (
+                  <GitHubIcon className="w-5 h-5" />
+                ) : (
+                  <Cloud className="w-5 h-5" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-slate-100">
+                  {sharedLoadState.status === 'loading'
+                    ? 'Öffne geteiltes Projekt…'
+                    : sharedLoadState.status === 'auth-required'
+                    ? 'Zugriff / Anmeldung erforderlich'
+                    : 'Geteilter Link konnte nicht geladen werden'}
+                </div>
+                <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                  {sharedLoadState.target.source === 'github'
+                    ? `${sharedLoadState.target.owner}/${sharedLoadState.target.repo}${
+                        sharedLoadState.target.ref ? ` @ ${sharedLoadState.target.ref}` : ''
+                      }`
+                    : `Google Drive: ${sharedLoadState.target.driveId}`}
+                </div>
+              </div>
+            </div>
+
+            {sharedLoadState.status === 'loading' && (
+              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center gap-2.5 text-slate-300">
+                <Loader2 className="w-4 h-4 text-amber-400 animate-spin shrink-0" />
+                <span className="truncate">{sharedLoadState.progressText || 'Lade…'}</span>
+              </div>
+            )}
+
+            {sharedLoadState.status === 'auth-required' && sharedLoadState.authError && (
+              <div className="space-y-3">
+                <p className="text-slate-300 leading-relaxed bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+                  {sharedLoadState.authError.message}
+                </p>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {sharedLoadState.target.source === 'gdrive' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          !googleDriveClient.getEffectiveClientId() ||
+                          !checkOAuthOriginCompatibility().compatible ||
+                          !googleDriveClient.isGisLoaded()
+                        ) {
+                          setIsDriveSettingsOpen(true);
+                          return;
+                        }
+                        // Invoke GIS synchronously within tap gesture to preserve mobile user activation
+                        googleDriveClient
+                          .signIn({ interactive: true, forceAccountPicker: false })
+                          .then(async () => {
+                            setDriveConfig(googleDriveClient.getConfig());
+                            setDriveAuth(googleDriveClient.getAuthState());
+                            await startLoadingShareTarget(sharedLoadState.target);
+                          })
+                          .catch((err: unknown) => {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : 'Google-Anmeldung fehlgeschlagen.'
+                            );
+                            setIsDriveSettingsOpen(true);
+                          });
+                      }}
+                      className="h-9 px-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>Mit Google anmelden &amp; öffnen</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsGitHubSettingsOpen(true)}
+                      className="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
+                    >
+                      <GitHubIcon className="w-3.5 h-3.5" />
+                      <span>GitHub-Token hinterlegen</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void startLoadingShareTarget(sharedLoadState.target)}
+                    className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium flex items-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Erneut versuchen</span>
+                  </button>
+
+                  {sharedLoadState.target.source === 'gdrive' && (
+                    <button
+                      type="button"
+                      onClick={() => setIsDriveSettingsOpen(true)}
+                      className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
+                    >
+                      Drive-Einstellungen
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {sharedLoadState.status === 'error' && (
+              <div className="space-y-3">
+                <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/35 text-red-200 leading-relaxed">
+                  {sharedLoadState.errorMessage}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void startLoadingShareTarget(sharedLoadState.target)}
+                    className="h-9 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Erneut versuchen</span>
+                  </button>
+                  {sharedLoadState.target.source === 'github' ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsGitHubSettingsOpen(true)}
+                      className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
+                    >
+                      GitHub-Einstellungen
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsDriveSettingsOpen(true)}
+                      className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
+                    >
+                      Drive-Einstellungen
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => void exitSharedSession(true)}
+                className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
+              >
+                Ohne Link fortfahren
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation Bar */}
       {!isKeyboardOpen && (
@@ -3448,6 +4213,9 @@ export function App() {
         onOpenGitHubSync={(item) => {
           void handleOpenGitHubSyncForProject(item);
         }}
+        onShareProject={(item) => {
+          void handleOpenShareForProject(item);
+        }}
         onOpenLibraries={() => setIsLibrariesOpen(true)}
       />
 
@@ -3458,6 +4226,15 @@ export function App() {
         githubAuth={githubAuth}
         onAuthChanged={(nextAuth) => {
           setGithubAuth(nextAuth);
+          if (
+            nextAuth.isSignedIn &&
+            sharedLoadState?.status === 'auth-required' &&
+            sharedLoadState.target.source === 'github'
+          ) {
+            setIsGitHubSettingsOpen(false);
+            void startLoadingShareTarget(sharedLoadState.target);
+            return;
+          }
           const curMeta = activeProjectMetaRef.current;
           const curId = activeProjectIdRef.current;
           if (curMeta?.storageType === 'github' && curId) {
@@ -3555,6 +4332,15 @@ export function App() {
         driveAuth={driveAuth}
         onConfigUpdated={(nextCfg) => {
           setDriveConfig(nextCfg);
+          if (
+            googleDriveClient.getEffectiveApiKey(nextCfg) &&
+            sharedLoadState?.status === 'auth-required' &&
+            sharedLoadState.target.source === 'gdrive' &&
+            sharedLoadState.authError?.reason === 'no_api_key'
+          ) {
+            setIsDriveSettingsOpen(false);
+            void startLoadingShareTarget(sharedLoadState.target);
+          }
           if (googleDriveClient.isSignedIn() && nextCfg.rootFolderId) {
             refreshProjectsList(true);
           }
@@ -3563,11 +4349,84 @@ export function App() {
           setDriveAuth(nextAuth);
           setDriveAuthExpiredNotice(false);
           if (nextAuth.isSignedIn) {
+            if (
+              sharedLoadState?.status === 'auth-required' &&
+              sharedLoadState.target.source === 'gdrive'
+            ) {
+              setIsDriveSettingsOpen(false);
+              void startLoadingShareTarget(sharedLoadState.target);
+            }
             await refreshProjectsList(true);
           } else {
             await refreshProjectsList(false);
           }
         }}
+      />
+
+      {/* Share Project / Script Link Builder Modal */}
+      <ShareLinkModal
+        isOpen={Boolean(shareModalContext)}
+        onClose={() => setShareModalContext(null)}
+        project={shareModalContext?.project || null}
+        projectFiles={shareModalContext?.files}
+        initialFilePath={shareModalContext?.initialFilePath}
+        sharedTargetFallback={shareModalContext?.sharedTargetFallback}
+        driveAuth={driveAuth}
+        hasDriveApiKey={Boolean(googleDriveClient.getEffectiveApiKey(driveConfig))}
+        gitUncommittedCount={
+          shareModalContext?.project?.id === activeProjectId
+            ? activeGitUncommittedCount
+            : shareModalContext?.project?.github?.uncommittedCount || 0
+        }
+        gitUnpushedCount={
+          shareModalContext?.project?.id === activeProjectId
+            ? activeGitUnpushedCount
+            : shareModalContext?.project?.github?.unpushedCount || 0
+        }
+        onOpenGitHubSync={() => {
+          const proj = shareModalContext?.project;
+          if (proj?.id && proj.id !== activeProjectId) {
+            void handleOpenGitHubSyncForProject({
+              ...proj,
+              isRemoteOnly: Boolean((proj as ProjectListItem).isRemoteOnly)
+            });
+          } else {
+            setIsGitHubSyncOpen(true);
+          }
+        }}
+        onSyncDriveNow={
+          shareModalContext?.project?.id
+            ? () => handleSyncProject(shareModalContext.project!.id)
+            : undefined
+        }
+        onLinkGitHub={
+          shareModalContext?.project && !shareModalContext.sharedTargetFallback
+            ? () => {
+                void handleOpenGitHubLinkForProject({
+                  ...shareModalContext.project!,
+                  isRemoteOnly: Boolean(
+                    (shareModalContext.project as ProjectListItem).isRemoteOnly
+                  )
+                });
+              }
+            : undefined
+        }
+        onMoveToDrive={
+          shareModalContext?.project && !shareModalContext.sharedTargetFallback
+            ? () => {
+                setMoveTargetProject({
+                  project: {
+                    ...shareModalContext.project!,
+                    isRemoteOnly: Boolean(
+                      (shareModalContext.project as ProjectListItem).isRemoteOnly
+                    )
+                  },
+                  initialTarget: 'gdrive'
+                });
+              }
+            : undefined
+        }
+        onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
       />
 
       {/* Sync Conflict Resolution Modal (Drive & GitHub) */}

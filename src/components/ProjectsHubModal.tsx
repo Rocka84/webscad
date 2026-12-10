@@ -24,7 +24,8 @@ import {
   FolderTree,
   GitBranch,
   Link2,
-  FolderGit2
+  FolderGit2,
+  Share2
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
 import { TEMPLATES, Template } from '../data/templates';
@@ -65,6 +66,7 @@ interface ProjectsHubModalProps {
   onOpenGitHubImport: () => void;
   onOpenGitHubLink: (item: ProjectListItem) => void;
   onOpenGitHubSync: (item: ProjectListItem) => void;
+  onShareProject?: (item: ProjectListItem) => void;
   onOpenLibraries: () => void;
 }
 
@@ -111,6 +113,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
   onOpenGitHubImport,
   onOpenGitHubLink,
   onOpenGitHubSync,
+  onShareProject,
   onOpenLibraries
 }) => {
   const [filter, setFilter] = useState<StorageFilter>('all');
@@ -879,6 +882,16 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                         className="flex items-center gap-1 shrink-0 self-end sm:self-center"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {onShareProject && (
+                          <button
+                            type="button"
+                            onClick={() => onShareProject(proj)}
+                            title="Projekt-Link teilen"
+                            className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 flex items-center justify-center transition-colors"
+                          >
+                            <Share2 className="w-4 h-4" />
+                          </button>
+                        )}
                         {isGitHub ? (
                           <button
                             type="button"

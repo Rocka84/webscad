@@ -28,9 +28,12 @@ export interface OpenScadPresetJson {
 interface CustomizerProps {
   paramDefs: OpenScadParamSchema[];
   isLoadingParams: boolean;
+  isRendering?: boolean;
+  isWasmReady?: boolean;
   projectName: string;
   companionJsonPath?: string;
   onRender: (overrideParamValues?: Record<string, string>) => void;
+  onExportSTL?: () => void;
   parameterSets: Record<string, Record<string, string>>;
   onParameterSetsChange: (newSets: Record<string, Record<string, string>>) => void;
   activeProfile: string;
@@ -127,9 +130,12 @@ function buildFullProfileSnapshot(
 export const Customizer: React.FC<CustomizerProps> = ({
   paramDefs,
   isLoadingParams,
+  isRendering = false,
+  isWasmReady = true,
   projectName,
   companionJsonPath,
   onRender,
+  onExportSTL,
   parameterSets,
   onParameterSetsChange,
   activeProfile,
@@ -409,20 +415,45 @@ export const Customizer: React.FC<CustomizerProps> = ({
             </span>
           )}
         </div>
-        <button
-          onClick={() => {
-            setHasUnrenderedChanges(false);
-            onRender(activeParamValues);
-          }}
-          className={`px-3 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-semibold shrink-0 ${
-            hasUnrenderedChanges
-              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
-              : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40'
-          }`}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingParams ? 'animate-spin' : ''}`} />
-          <span>Neu Rendern</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onExportSTL && (
+            <button
+              type="button"
+              onClick={() => {
+                setHasUnrenderedChanges(false);
+                onExportSTL();
+              }}
+              disabled={isRendering || !isWasmReady}
+              title="Angepasstes Modell als STL exportieren (F7)"
+              className={`px-2.5 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-bold shrink-0 ${
+                isRendering || !isWasmReady
+                  ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20'
+              }`}
+            >
+              {isRendering ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>STL</span>
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setHasUnrenderedChanges(false);
+              onRender(activeParamValues);
+            }}
+            className={`px-3 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-semibold shrink-0 ${
+              hasUnrenderedChanges
+                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40'
+            }`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingParams ? 'animate-spin' : ''}`} />
+            <span>Neu Rendern</span>
+          </button>
+        </div>
       </div>
 
       {/* Profile / Preset Toolbar (OpenSCAD Compatible) */}
