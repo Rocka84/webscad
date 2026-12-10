@@ -82,6 +82,15 @@ function getVisualViewportTooltipSpace(): { left: number; top: number; right: nu
   };
 }
 
+function normalizeForEditor(raw: string): string {
+  return raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+}
+
+function restoreFileFormat(docText: string, hasBom: boolean, hasCrlf: boolean): string {
+  const normalized = hasCrlf ? docText.replace(/\n/g, '\r\n') : docText;
+  return hasBom ? `\uFEFF${normalized}` : normalized;
+}
+
 export const CodeEditor: React.FC<CodeEditorProps> = ({
   code,
   onChange,
@@ -100,6 +109,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   });
   workspaceContextRef.current = { activeFilePath, projectFiles, installedLibraries };
   const isExternalSyncRef = useRef(false);
+  const hasBomRef = useRef(code.startsWith('\uFEFF'));
+  const hasCrlfRef = useRef(code.includes('\r\n'));
+  const lastEmittedCodeRef = useRef<string | null>(code);
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
@@ -178,7 +190,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const completionSource = createOpenScadCompletionSource(getContext);
 
     const startState = EditorState.create({
-      doc: code.replace(/\r\n/g, '\n'),
+      doc: normalizeForEditor(code),
       extensions: [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -265,7 +277,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !isExternalSyncRef.current) {
-            onChangeRef.current(update.state.doc.toString());
+            const nextCode = restoreFileFormat(
+              update.state.doc.toString(),
+              hasBomRef.current,
+              hasCrlfRef.current
+            );
+            lastEmittedCodeRef.current = nextCode;
+            onChangeRef.current(nextCode);
           }
           if (isSearchOpenRef.current && (update.docChanged || update.selectionSet)) {
             const query = createEditorSearchQuery(searchOptionsRef.current);
@@ -322,8 +340,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    if (code !== lastEmittedCodeRef.current) {
+      hasBomRef.current = code.startsWith('\uFEFF');
+      hasCrlfRef.current = code.includes('\r\n');
+      lastEmittedCodeRef.current = code;
+    }
     const currentDoc = view.state.doc.toString();
-    const normalizedIncoming = code.replace(/\r\n/g, '\n');
+    const normalizedIncoming = normalizeForEditor(code);
     if (normalizedIncoming !== currentDoc) {
       isExternalSyncRef.current = true;
       try {

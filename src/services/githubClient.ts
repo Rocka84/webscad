@@ -197,7 +197,7 @@ interface StoredGitHubTokenSession {
 }
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8');
+const textDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const BASE64_CHUNK_SIZE = 8192;
 
 /**
@@ -937,10 +937,8 @@ export class GitHubClient implements GitHubApiAdapter {
         res.status
       );
     }
-    if (isBinary) {
-      return new Uint8Array(await res.arrayBuffer());
-    }
-    return res.text();
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return isBinary ? bytes : textDecoder.decode(bytes);
   }
 
   public async createBlob(

@@ -147,6 +147,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   }, [searchQuery, treeNodes]);
 
   const isGitHub = projectMeta?.storageType === 'github';
+  const isGDrive = projectMeta?.storageType === 'gdrive';
   const ghAddedSet = useMemo(
     () => new Set(gitWorkingDiff ? gitWorkingDiff.addedPaths : projectMeta?.github?.addedPaths || []),
     [gitWorkingDiff, projectMeta?.github?.addedPaths]
@@ -158,16 +159,57 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       ),
     [gitWorkingDiff, projectMeta?.github?.dirtyPaths]
   );
-  const ghDeletedList = isGitHub
-    ? gitWorkingDiff
-      ? gitWorkingDiff.deletedPaths
-      : projectMeta?.github?.deletedPaths || []
-    : [];
+  const ghDeletedList = useMemo(
+    () =>
+      isGitHub
+        ? gitWorkingDiff
+          ? gitWorkingDiff.deletedPaths
+          : projectMeta?.github?.deletedPaths || []
+        : [],
+    [isGitHub, gitWorkingDiff, projectMeta?.github?.deletedPaths]
+  );
+
+  const dirtyFolderStatus = useMemo(() => {
+    const folderMap = new Map<string, 'modified' | 'added'>();
+    const markAncestors = (relPath: string, kind: 'modified' | 'added') => {
+      const parts = relPath.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        const folderPath = parts.slice(0, i).join('/');
+        const existing = folderMap.get(folderPath);
+        if (!existing || (existing === 'added' && kind === 'modified')) {
+          folderMap.set(folderPath, kind);
+        }
+      }
+    };
+
+    if (isGitHub) {
+      for (const p of ghAddedSet) markAncestors(p, 'added');
+      for (const p of ghModifiedSet) markAncestors(p, 'modified');
+      for (const p of ghDeletedList) markAncestors(p, 'modified');
+    } else if (isGDrive && projectMeta?.dirtyPaths) {
+      for (const p of projectMeta.dirtyPaths) markAncestors(p, 'modified');
+    }
+
+    return folderMap;
+  }, [isGitHub, isGDrive, ghAddedSet, ghModifiedSet, ghDeletedList, projectMeta?.dirtyPaths]);
+
+  const ghUncommitted =
+    isGitHub && projectMeta?.github
+      ? gitWorkingDiff
+        ? gitWorkingDiff.changes.length
+        : projectMeta.github.uncommittedCount || 0
+      : 0;
+  const ghUnpushed =
+    isGitHub && projectMeta?.github
+      ? gitUnpushedCount !== undefined
+        ? gitUnpushedCount
+        : projectMeta.github.unpushedCount || 0
+      : 0;
+  const ghHasPendingChanges = ghUncommitted > 0 || ghUnpushed > 0;
 
   if (!isOpen) return null;
 
   const totalCount = Object.keys(projectFiles).length;
-  const isGDrive = projectMeta?.storageType === 'gdrive';
 
   const closeOnMobile = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -244,8 +286,6 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
 
     if (isGitHub && projectMeta?.github) {
       const gh = projectMeta.github;
-      const uncommitted = gitWorkingDiff ? gitWorkingDiff.changes.length : gh.uncommittedCount || 0;
-      const unpushed = gitUnpushedCount !== undefined ? gitUnpushedCount : gh.unpushedCount || 0;
       const isConflict = projectMeta.syncStatus === 'conflict' || gh.remoteState === 'diverged';
       const isBehind = gh.remoteState === 'behind';
 
@@ -253,7 +293,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
         <div className="flex items-center gap-1 flex-wrap min-w-0">
           <span
             title={`${gh.owner}/${gh.repo} (${gh.branch})`}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-medium max-w-full truncate"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-200 border border-slate-700 text-[10px] font-medium max-w-full truncate"
           >
             <GitHubIcon className="w-3 h-3 shrink-0" />
             <span className="truncate font-mono">
@@ -266,13 +306,13 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               <AlertTriangle className="w-2.5 h-2.5" />
               <span>Konflikt</span>
             </span>
-          ) : uncommitted > 0 || unpushed > 0 ? (
+          ) : ghHasPendingChanges ? (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-mono">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
               <span>
-                {uncommitted > 0 ? `${uncommitted} geänd.` : ''}
-                {uncommitted > 0 && unpushed > 0 ? ' • ' : ''}
-                {unpushed > 0 ? `↑${unpushed}` : ''}
+                {ghUncommitted > 0 ? `${ghUncommitted} geänd.` : ''}
+                {ghUncommitted > 0 && ghUnpushed > 0 ? ' • ' : ''}
+                {ghUnpushed > 0 ? `↑${ghUnpushed}` : ''}
               </span>
             </span>
           ) : isBehind ? (
@@ -345,6 +385,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   const renderNode = (node: FileTreeNode, depth: number): React.ReactNode => {
     if (node.type === 'folder') {
       const isExpanded = expandedFolders.has(node.path);
+      const folderChangeKind = dirtyFolderStatus.get(node.path);
       return (
         <div key={`folder:${node.path}`}>
           <button
@@ -364,11 +405,35 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               ) : (
                 <Folder className="w-3.5 h-3.5 text-cyan-400/80 shrink-0" />
               )}
-              <span className="truncate font-mono text-[11px] font-medium">{node.name}</span>
+              <span
+                className={`truncate font-mono text-[11px] font-medium ${
+                  folderChangeKind === 'modified'
+                    ? 'text-amber-300'
+                    : folderChangeKind === 'added'
+                    ? 'text-emerald-300'
+                    : 'text-slate-300'
+                }`}
+              >
+                {node.name}
+              </span>
             </div>
-            <span className="text-[10px] text-slate-500 font-mono shrink-0 ml-1">
-              {node.fileCount}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0 ml-1">
+              {folderChangeKind && (
+                <span
+                  title={
+                    folderChangeKind === 'modified'
+                      ? 'Enthält geänderte Dateien'
+                      : 'Enthält neue Dateien'
+                  }
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    folderChangeKind === 'modified' ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                />
+              )}
+              <span className="text-[10px] text-slate-500 font-mono">
+                {node.fileCount}
+              </span>
+            </div>
           </button>
 
           {isExpanded && (
@@ -384,6 +449,10 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     const isMenuOpen = openMenuPath === node.path;
     const isRenaming = renamingPath === node.path;
     const isDirty = Boolean(projectMeta?.dirtyPaths?.includes(node.path));
+    const isGitAdded = isGitHub && ghAddedSet.has(node.path);
+    const isGitModified = isGitHub && ghModifiedSet.has(node.path);
+    const isDriveDirty = isGDrive && isDirty;
+    const isFileModified = isGitModified || isDriveDirty;
 
     if (isRenaming) {
       return (
@@ -446,8 +515,16 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           className={`flex items-center justify-between pr-1 py-1.5 rounded-lg text-xs transition-colors ${
             node.isScad || node.isJson ? 'cursor-pointer' : 'cursor-default'
           } ${
-            isActive
-              ? 'bg-amber-500/15 text-amber-300 border border-amber-500/40'
+            isGitAdded
+              ? isActive
+                ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-400/60'
+                : 'bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+              : isFileModified
+              ? isActive
+                ? 'bg-amber-500/15 text-amber-200 border border-amber-400/60'
+                : 'bg-amber-500/10 hover:bg-amber-500/15 text-amber-300 border border-amber-500/30'
+              : isActive
+              ? 'bg-slate-800/90 text-slate-100 border border-cyan-500/45'
               : 'hover:bg-slate-800/70 text-slate-300 border border-transparent'
           }`}
         >
@@ -455,7 +532,13 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             {node.isScad ? (
               <FileCode
                 className={`w-3.5 h-3.5 shrink-0 ${
-                  isActive ? 'text-amber-400' : 'text-amber-400/80'
+                  isGitAdded
+                    ? 'text-emerald-400'
+                    : isFileModified
+                    ? 'text-amber-400'
+                    : isActive
+                    ? 'text-cyan-300'
+                    : 'text-sky-400/80'
                 }`}
               />
             ) : node.isJson ? (
@@ -472,22 +555,32 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               <div className="flex items-center gap-1">
                 <span
                   className={`truncate font-mono text-[11px] ${
-                    isActive ? 'font-bold text-amber-200' : 'font-medium'
+                    isGitAdded
+                      ? isActive
+                        ? 'font-bold text-emerald-200'
+                        : 'font-semibold text-emerald-300'
+                      : isFileModified
+                      ? isActive
+                        ? 'font-bold text-amber-200'
+                        : 'font-semibold text-amber-300'
+                      : isActive
+                      ? 'font-bold text-slate-100'
+                      : 'font-medium text-slate-300'
                   }`}
                 >
                   {node.name}
                 </span>
-                {isGitHub && ghAddedSet.has(node.path) ? (
+                {isGitAdded ? (
                   <span
                     title="Neue Datei (noch nicht committed)"
-                    className="text-[9px] font-mono font-bold px-1 rounded bg-emerald-500/20 text-emerald-300 shrink-0"
+                    className="text-[9px] font-mono font-bold px-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0"
                   >
                     A
                   </span>
-                ) : isGitHub && ghModifiedSet.has(node.path) ? (
+                ) : isGitModified ? (
                   <span
                     title="Geändert (noch nicht committed)"
-                    className="text-[9px] font-mono font-bold px-1 rounded bg-amber-500/20 text-amber-300 shrink-0"
+                    className="text-[9px] font-mono font-bold px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
                   >
                     M
                   </span>
@@ -687,7 +780,11 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   closeOnMobile();
                 }}
                 title="Git-Änderungen ansehen, committen, pushen & pullen"
-                className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                className={`flex-1 min-w-0 h-8 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors border ${
+                  ghHasPendingChanges
+                    ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/45 text-amber-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700/70 text-slate-200'
+                }`}
               >
                 <GitCommitHorizontal className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">Commit &amp; Push</span>

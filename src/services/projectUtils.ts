@@ -4,6 +4,8 @@ import { isFontFile } from './fontUtils';
 export { isFontFile };
 export type ProjectFileContent = string | Uint8Array;
 
+const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
 /**
  * Checks whether a project file should be stored and mounted losslessly as raw binary bytes
  */
@@ -22,7 +24,7 @@ export function getFileByteLength(content: ProjectFileContent): number {
  * Converts a project file's content to UTF-8 text safely
  */
 export function fileContentToString(content: ProjectFileContent): string {
-  return typeof content === 'string' ? content : new TextDecoder('utf-8').decode(content);
+  return typeof content === 'string' ? content : utf8Decoder.decode(content);
 }
 
 /**
@@ -56,7 +58,7 @@ export function tryParsePresetJson(
   jsonString: string
 ): Record<string, Record<string, string>> | null {
   try {
-    const data = JSON.parse(jsonString) as Partial<OpenScadPresetJson>;
+    const data = JSON.parse(jsonString.replace(/^\uFEFF/, '')) as Partial<OpenScadPresetJson>;
     if (
       data &&
       typeof data === 'object' &&

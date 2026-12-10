@@ -336,8 +336,8 @@ export const Customizer: React.FC<CustomizerProps> = ({
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const text = event.target?.result as string;
-        const parsed = JSON.parse(text) as OpenScadPresetJson;
+        const text = (event.target?.result as string) || '';
+        const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as OpenScadPresetJson;
         if (parsed && typeof parsed.parameterSets === 'object') {
           const merged = { ...parameterSets, ...parsed.parameterSets };
           onParameterSetsChange(merged);
@@ -523,15 +523,27 @@ export const Customizer: React.FC<CustomizerProps> = ({
             <button
               onClick={handleSaveProfile}
               title="Aktuelle Werte im Profil speichern"
-              className={`p-2 rounded-xl transition-all active:scale-95 shrink-0 ${
+              className={`rounded-xl transition-all active:scale-95 shrink-0 flex items-center gap-1 ${
                 justSaved
-                  ? 'bg-emerald-500/20 text-emerald-400'
+                  ? 'px-2.5 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs font-semibold'
                   : isProfileModified
-                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                  ? 'px-2.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-sm shadow-amber-500/20'
+                  : 'p-2 bg-slate-800 hover:bg-slate-700 text-slate-300'
               }`}
             >
-              {justSaved ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+              {justSaved ? (
+                <>
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>Gespeichert</span>
+                </>
+              ) : isProfileModified ? (
+                <>
+                  <Save className="w-3.5 h-3.5 shrink-0" />
+                  <span>Speichern</span>
+                </>
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
             </button>
           )}
 

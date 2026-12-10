@@ -2851,6 +2851,42 @@ export function App() {
     }
   };
 
+  const syncPresetsAfterExternalFilesUpdate = (
+    targetPath: string,
+    nextFiles: Record<string, ProjectFileContent>
+  ): Record<string, string> => {
+    const companion = findCompanionPresetJson(targetPath, nextFiles);
+    setParameterSets(companion ? companion.parameterSets : {});
+    setCompanionJsonPath(companion ? companion.jsonPath : '');
+    let nextParamValues = activeParamValues;
+    if (activeProfile !== DESIGN_DEFAULTS_ID) {
+      if (companion?.parameterSets[activeProfile]) {
+        nextParamValues = { ...companion.parameterSets[activeProfile] };
+      } else {
+        setActiveProfile(DESIGN_DEFAULTS_ID);
+        nextParamValues = {};
+      }
+      setActiveParamValues(nextParamValues);
+    }
+    return nextParamValues;
+  };
+
+  const applyExternalGitHubFiles = (
+    nextMeta: ProjectMeta,
+    nextFiles: Record<string, ProjectFileContent>
+  ) => {
+    const targetPath =
+      nextFiles[activeFilePath] !== undefined ? activeFilePath : nextMeta.activeFilePath;
+    if (targetPath && nextFiles[targetPath] !== undefined) {
+      const nextCode = fileContentToString(nextFiles[targetPath]);
+      setActiveFilePath(targetPath);
+      setCode(nextCode);
+      const nextParamValues = syncPresetsAfterExternalFilesUpdate(targetPath, nextFiles);
+      handleRender(nextCode, nextFiles, installedLibraries, targetPath, nextParamValues);
+      extractParamsForFile(nextCode, nextFiles, installedLibraries, targetPath);
+    }
+  };
+
   const handleDiscardGitHubPaths = async (projectId: string, paths: string[]) => {
     animationPauseRef.current();
     await flushPendingFileSave();
@@ -2861,15 +2897,7 @@ export function App() {
       if (projectId === activeProjectIdRef.current) {
         setActiveProjectMeta(res.meta);
         setProjectFiles(res.files);
-        const targetPath =
-          res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
-        if (targetPath && res.files[targetPath] !== undefined) {
-          const nextCode = fileContentToString(res.files[targetPath]);
-          setActiveFilePath(targetPath);
-          setCode(nextCode);
-          handleRender(nextCode, res.files, installedLibraries, targetPath, activeParamValues);
-          extractParamsForFile(nextCode, res.files, installedLibraries, targetPath);
-        }
+        applyExternalGitHubFiles(res.meta, res.files);
       }
       showToast(
         paths.length === 1 ? `„${paths[0]}“ zurückgesetzt` : `${paths.length} Dateien zurückgesetzt`
@@ -2913,15 +2941,7 @@ export function App() {
       if (res.pulledCount > 0 || res.deletedLocalCount > 0) {
         if (projectId === activeProjectIdRef.current) {
           setProjectFiles(res.files);
-          const targetPath =
-            res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
-          if (targetPath && res.files[targetPath] !== undefined) {
-            const nextCode = fileContentToString(res.files[targetPath]);
-            setActiveFilePath(targetPath);
-            setCode(nextCode);
-            handleRender(nextCode, res.files, installedLibraries, targetPath, activeParamValues);
-            extractParamsForFile(nextCode, res.files, installedLibraries, targetPath);
-          }
+          applyExternalGitHubFiles(res.meta, res.files);
         }
         showToast(
           `GitHub Pull abgeschlossen (${res.pulledCount} geladen, ${res.deletedLocalCount} entfernt)`
@@ -2955,15 +2975,7 @@ export function App() {
         setActiveGitHubState(res.gitState);
         setActiveProjectMeta(res.meta);
         setProjectFiles(res.files);
-        const targetPath =
-          res.files[activeFilePath] !== undefined ? activeFilePath : res.meta.activeFilePath;
-        if (targetPath && res.files[targetPath] !== undefined) {
-          const nextCode = fileContentToString(res.files[targetPath]);
-          setActiveFilePath(targetPath);
-          setCode(nextCode);
-          handleRender(nextCode, res.files, installedLibraries, targetPath, activeParamValues);
-          extractParamsForFile(nextCode, res.files, installedLibraries, targetPath);
-        }
+        applyExternalGitHubFiles(res.meta, res.files);
       }
       setGithubConflicts(null);
       showToast('GitHub-Konflikte gelöst (noch nicht gepusht)');

@@ -178,6 +178,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
     const unified = computeUnifiedTextDiff(oldText, newText, 3);
     return {
       isBinary: false as const,
+      hasRawDifference: oldText !== newText,
       ...unified
     };
   }, [expandedDiffPath, gitState, changes, projectFiles]);
@@ -188,8 +189,8 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
 
   const gh = projectMeta.github;
   const unpushedCommits = gitState?.unpushedCommits || [];
-  const uncommittedCount = changes.length;
-  const unpushedCount = unpushedCommits.length;
+  const uncommittedCount = workingDiff ? changes.length : gh.uncommittedCount || 0;
+  const unpushedCount = gitState ? unpushedCommits.length : gh.unpushedCount || 0;
   const remoteBehindBy = gh.remoteBehindBy || 0;
   const isRemoteBehind = gh.remoteState === 'behind';
   const isDiverged = gh.remoteState === 'diverged';
@@ -716,7 +717,9 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                               </div>
                             ) : diffPreview.lines.length === 0 ? (
                               <div className="text-slate-500 px-1 py-1">
-                                Keine zeilenweisen Textunterschiede.
+                                {diffPreview.hasRawDifference
+                                  ? 'Nur Zeilenenden (CRLF/LF), UTF-8-BOM oder ein abschließender Zeilenumbruch unterscheiden sich.'
+                                  : 'Keine zeilenweisen Textunterschiede.'}
                               </div>
                             ) : (
                               <div className="space-y-0.5">
