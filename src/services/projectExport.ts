@@ -71,3 +71,29 @@ export function exportSingleFile(relPath: string, content: ProjectFileContent): 
       : new Blob([content], { type: 'text/plain;charset=utf-8' });
   downloadBlob(blob, filename);
 }
+
+/**
+ * Resolves the download base filename (without extension) for exported 3D models.
+ * Uses the active Customizer profile name when a custom profile is selected;
+ * falls back to the active `.scad` file base name otherwise.
+ */
+export function resolveModelExportBaseName(
+  activeFileBaseName: string,
+  activeProfile: string | null | undefined,
+  designDefaultsId: string,
+  parameterSets?: Record<string, Record<string, string>>
+): string {
+  const fallback = sanitizeDownloadName(activeFileBaseName || 'model');
+  const cleanProfile = (activeProfile || '').trim();
+  if (!cleanProfile || cleanProfile === designDefaultsId) {
+    return fallback;
+  }
+  if (parameterSets && !Object.prototype.hasOwnProperty.call(parameterSets, cleanProfile)) {
+    return fallback;
+  }
+  const sanitizedProfile = cleanProfile
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  return sanitizedProfile || fallback;
+}

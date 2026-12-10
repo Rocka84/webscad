@@ -14,7 +14,6 @@ import {
   HardDrive,
   RefreshCw,
   Download,
-  Archive,
   Trash2,
   Pencil,
   ArrowLeftRight,
@@ -26,8 +25,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Check,
-  SplitSquareVertical,
-  SplitSquareHorizontal,
   Type
 } from 'lucide-react';
 import { ProjectMeta } from '../services/libraryStorage';
@@ -55,10 +52,7 @@ interface ProjectSidebarProps {
   onAddFilesClick: () => void;
   onOpenProjectsHub: () => void;
   onSyncNow: () => void;
-  onExportProjectZip: () => void;
   onMoveProject: () => void;
-  splitOrientation: 'stacked' | 'side-by-side';
-  onChangeSplitOrientation: (orientation: 'stacked' | 'side-by-side') => void;
 }
 
 function formatSize(bytes: number): string {
@@ -83,10 +77,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onAddFilesClick,
   onOpenProjectsHub,
   onSyncNow,
-  onExportProjectZip,
-  onMoveProject,
-  splitOrientation,
-  onChangeSplitOrientation
+  onMoveProject
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [scadOnly, setScadOnly] = useState(false);
@@ -536,31 +527,44 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
 
           <div className="flex items-center justify-between gap-1.5">
             {renderSyncStatus()}
-            <div className="flex items-center gap-1 shrink-0">
-              {isGDrive && (
-                <button
-                  type="button"
-                  onClick={onSyncNow}
-                  disabled={isSyncing}
-                  title="Mit Google Drive synchronisieren"
-                  className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 flex items-center justify-center transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                </button>
-              )}
+            {isGDrive && (
               <button
                 type="button"
-                onClick={() => {
-                  onOpenProjectsHub();
-                  closeOnMobile();
-                }}
-                title="Alle Projekte öffnen & verwalten"
-                className="px-2.5 h-8 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                onClick={onSyncNow}
+                disabled={isSyncing}
+                title="Mit Google Drive synchronisieren"
+                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 flex items-center justify-center transition-colors disabled:opacity-50 shrink-0"
               >
-                <FolderTree className="w-3.5 h-3.5" />
-                <span>Projekte</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
               </button>
-            </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onMoveProject();
+                closeOnMobile();
+              }}
+              title="Speicherort wechseln (Browser ↔ Google Drive)"
+              className="flex-1 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="truncate">{isGDrive ? '→ Browser' : '→ Drive'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenProjectsHub();
+                closeOnMobile();
+              }}
+              title="Alle Projekte öffnen & verwalten"
+              className="h-8 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold flex items-center gap-1 transition-colors shrink-0"
+            >
+              <FolderTree className="w-3.5 h-3.5" />
+              <span>Projekte</span>
+            </button>
           </div>
         </div>
 
@@ -654,7 +658,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
         </div>
 
         {/* File Tree */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+        <div className="flex-1 overflow-y-auto p-2 pb-[max(0.5rem,var(--sab))] space-y-0.5">
           {treeNodes.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500">
               Keine passenden Dateien
@@ -662,82 +666,6 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           ) : (
             treeNodes.map((node) => renderNode(node, 0))
           )}
-        </div>
-
-        {/* Footer Actions */}
-        <div className="p-2.5 border-t border-slate-800 bg-slate-950/60 space-y-1.5 shrink-0 pb-[max(0.625rem,var(--sab))]">
-          <div className="space-y-1 pb-1.5 border-b border-slate-800/80">
-            <div className="text-[10px] uppercase tracking-wider font-mono text-slate-500 px-0.5">
-              Geteilte Ansicht
-            </div>
-            <div
-              role="group"
-              aria-label="Anordnung im geteilten Modus"
-              className="grid grid-cols-2 gap-1 bg-slate-900/90 p-0.5 rounded-xl border border-slate-800"
-            >
-              <button
-                type="button"
-                aria-pressed={splitOrientation === 'stacked'}
-                onClick={() => {
-                  onChangeSplitOrientation('stacked');
-                  closeOnMobile();
-                }}
-                className={`h-8 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 min-w-0 transition-colors border ${
-                  splitOrientation === 'stacked'
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                    : 'text-slate-400 hover:text-slate-200 border-transparent'
-                }`}
-              >
-                <SplitSquareVertical className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Übereinander</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={splitOrientation === 'side-by-side'}
-                onClick={() => {
-                  onChangeSplitOrientation('side-by-side');
-                  closeOnMobile();
-                }}
-                className={`h-8 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 min-w-0 transition-colors border ${
-                  splitOrientation === 'side-by-side'
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                    : 'text-slate-400 hover:text-slate-200 border-transparent'
-                }`}
-              >
-                <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Nebeneinander</span>
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onExportProjectZip}
-            className="w-full h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center justify-between transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <Archive className="w-3.5 h-3.5 text-amber-400" />
-              <span>Projekt als .zip exportieren</span>
-            </span>
-            <Download className="w-3.5 h-3.5 text-slate-400" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onMoveProject();
-              closeOnMobile();
-            }}
-            className="w-full h-9 px-3 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/60 text-slate-200 text-xs font-medium flex items-center justify-between transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <ArrowLeftRight className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Speicherort wechseln</span>
-            </span>
-            <span className="text-[10px] font-mono text-cyan-300">
-              {isGDrive ? '→ Browser' : '→ Drive'}
-            </span>
-          </button>
         </div>
       </aside>
     </>

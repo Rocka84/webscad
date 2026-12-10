@@ -15,7 +15,11 @@ import { SyncConflictModal } from './components/SyncConflictModal';
 import { TEMPLATES, Template } from './data/templates';
 import { openscadService, OpenScadParamSchema, RenderMode } from './services/openscad';
 import { useAnimationPlayer } from './hooks/useAnimationPlayer';
-import { CachedAnimationFrame, detectAnimationUsage } from './services/animationUtils';
+import {
+  CachedAnimationFrame,
+  computeAnimationCacheKey,
+  detectAnimationUsage
+} from './services/animationUtils';
 import {
   libraryStorage,
   fontStorage,
@@ -43,7 +47,11 @@ import {
   countScadFiles
 } from './services/projectUtils';
 import { buildOpenScadImportSnippet, validateRelativePath } from './services/fileTreeUtils';
-import { exportSingleFile, downloadBlob } from './services/projectExport';
+import {
+  exportSingleFile,
+  downloadBlob,
+  resolveModelExportBaseName
+} from './services/projectExport';
 import {
   DriveAuthError,
   DriveAuthState,
@@ -181,12 +189,22 @@ export function App() {
   activeProjectMetaRef.current = activeProjectMeta;
   const activeFilePathRef = useRef(activeFilePath);
   activeFilePathRef.current = activeFilePath;
+  const installedFontsRef = useRef<Record<string, Uint8Array>>(installedFonts);
+  installedFontsRef.current = installedFonts;
+  const renderedStlCacheKeyRef = useRef<string>('');
+  const handleExportStlRef = useRef<() => void>(() => {});
   const viewportRef = useRef<Viewport3DHandle | null>(null);
 
   const projectDisplayName = activeProjectMeta?.name || 'MeineBox';
   const activeFileBaseName =
     (activeFilePath ? activeFilePath.split('/').pop()?.replace(/\.scad$/i, '') : '') ||
     projectDisplayName;
+  const modelExportBaseName = resolveModelExportBaseName(
+    activeFileBaseName,
+    activeProfile,
+    DESIGN_DEFAULTS_ID,
+    parameterSets
+  );
   const hasAnimationHint = useMemo(() => detectAnimationUsage(code), [code]);
 
   const showToast = useCallback((msg: string) => {
@@ -394,6 +412,25 @@ export function App() {
         setStderr(result.stderr);
         setDurationMs(result.durationMs);
         checkMissingInclude(result.stderr);
+        if (
+          result.mode === 'render' &&
+          result.stlBuffer &&
+          result.stlBuffer.byteLength > 0 &&
+          resolvedAnimTime === undefined
+        ) {
+          renderedStlCacheKeyRef.current = computeAnimationCacheKey({
+            code: codeToRender,
+            activeFilePath: mainPath,
+            files: filesToPass,
+            libraries: libsToPass,
+            fonts: installedFontsRef.current,
+            parameterValues: paramValuesToPass,
+            steps: 2,
+            loopMode: 'once'
+          });
+        } else {
+          renderedStlCacheKeyRef.current = '';
+        }
       } catch (err: unknown) {
         console.error('Render error:', err);
         const errMsg = err instanceof Error ? err.message : String(err);
@@ -1868,7 +1905,7 @@ export function App() {
     showToast('Sync-Konflikte erfolgreich gelöst');
   };
 
-  // Global keyboard shortcuts (Ctrl/Cmd+S save, Ctrl/Cmd+O Hub, F5 Preview, F6 Full Render)
+  // Global keyboard shortcuts (Ctrl/Cmd+S save, Ctrl/Cmd+O Hub, F5 Preview, F6 Full Render, F7 STL Export)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -1910,6 +1947,12 @@ export function App() {
             'render'
           );
         }
+      } else if (e.key === 'F7' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isWasmReady && !e.repeat) {
+          handleExportStlRef.current();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
@@ -1947,9 +1990,30 @@ export function App() {
   }, [animation, handleRender, code, projectFiles, installedLibraries, activeFilePath, activeParamValues]);
 
   const ensureExportStlBuffer = async (): Promise<ArrayBuffer | null> => {
-    if (!animation.isOpen && lastRenderMode === 'render' && stlBuffer && stlBuffer.byteLength > 0) {
+    const currentRenderKey = computeAnimationCacheKey({
+      code,
+      activeFilePath,
+      files: projectFiles,
+      libraries: installedLibraries,
+      fonts: installedFonts,
+      parameterValues: activeParamValues,
+      steps: 2,
+      loopMode: 'once'
+    });
+    if (
+      !animation.isOpen &&
+      lastRenderMode === 'render' &&
+      stlBuffer &&
+      stlBuffer.byteLength > 0 &&
+      renderedStlCacheKeyRef.current === currentRenderKey
+    ) {
       return stlBuffer;
     }
+    if (isRenderingRef.current) {
+      showToast('Berechnung läuft noch…');
+      return null;
+    }
+    isRenderingRef.current = true;
     try {
       setIsRendering(true);
       const res = await openscadService.compile(
@@ -1974,11 +2038,13 @@ export function App() {
       setStderr(res.stderr);
       setDurationMs(res.durationMs);
       checkMissingInclude(res.stderr);
+      renderedStlCacheKeyRef.current = animation.isOpen ? '' : currentRenderKey;
       return finalStl;
     } catch (err: unknown) {
       alert('STL Export fehlgeschlagen: ' + (err instanceof Error ? err.message : String(err)));
       return null;
     } finally {
+      isRenderingRef.current = false;
       setIsRendering(false);
     }
   };
@@ -1986,11 +2052,19 @@ export function App() {
   const handleExportSTL = async () => {
     const buffer = await ensureExportStlBuffer();
     if (!buffer || buffer.byteLength === 0) return;
+    const fileName = `${modelExportBaseName}.stl`;
     const blob = new Blob([buffer], { type: 'model/stl' });
-    downloadBlob(blob, `${activeFileBaseName}.stl`);
+    downloadBlob(blob, fileName);
+    showToast(`STL exportiert: ${fileName}`);
   };
+  handleExportStlRef.current = handleExportSTL;
 
   const handleExport3MF = async () => {
+    if (isRenderingRef.current) {
+      showToast('Berechnung läuft noch…');
+      return;
+    }
+    isRenderingRef.current = true;
     try {
       setIsRendering(true);
       const res = await openscadService.compile(
@@ -2004,11 +2078,14 @@ export function App() {
         'render',
         animation.isOpen ? animation.currentT : undefined
       );
+      const fileName = `${modelExportBaseName}.3mf`;
       const blob = new Blob([res.buffer], { type: 'model/3mf' });
-      downloadBlob(blob, `${activeFileBaseName}.3mf`);
+      downloadBlob(blob, fileName);
+      showToast(`3MF exportiert: ${fileName}`);
     } catch (err: unknown) {
       alert('3MF Export fehlgeschlagen: ' + (err instanceof Error ? err.message : String(err)));
     } finally {
+      isRenderingRef.current = false;
       setIsRendering(false);
     }
   };
@@ -2021,21 +2098,22 @@ export function App() {
   const handleShare = async () => {
     const buffer = await ensureExportStlBuffer();
     if (!buffer || buffer.byteLength === 0) return;
+    const fileName = `${modelExportBaseName}.stl`;
     try {
-      const file = new File([buffer], `${activeFileBaseName}.stl`, { type: 'model/stl' });
+      const file = new File([buffer], fileName, { type: 'model/stl' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
-          title: `${activeFileBaseName}.stl`,
+          title: fileName,
           text: 'OpenSCAD 3D Modell exportiert mit WebSCAD'
         });
       } else {
         const blob = new Blob([buffer], { type: 'model/stl' });
-        downloadBlob(blob, `${activeFileBaseName}.stl`);
+        downloadBlob(blob, fileName);
       }
     } catch {
       const blob = new Blob([buffer], { type: 'model/stl' });
-      downloadBlob(blob, `${activeFileBaseName}.stl`);
+      downloadBlob(blob, fileName);
     }
   };
 
@@ -2333,17 +2411,9 @@ export function App() {
             }
           }}
           onSyncNow={() => handleSyncProject(activeProjectId)}
-          onExportProjectZip={() => handleExportProjectZip(null)}
           onMoveProject={() => {
             if (activeProjectMeta) {
               setMoveTargetProject({ ...activeProjectMeta, isRemoteOnly: false });
-            }
-          }}
-          splitOrientation={splitOrientation}
-          onChangeSplitOrientation={(next) => {
-            setSplitOrientation(next);
-            if (viewMode === 'code' || viewMode === '3d') {
-              setViewMode('split');
             }
           }}
         />
@@ -2376,6 +2446,10 @@ export function App() {
                   isAnimationOpen={animation.isOpen}
                   hasAnimationHint={hasAnimationHint}
                   onToggleAnimation={handleToggleAnimation}
+                  splitOrientation={splitOrientation}
+                  onToggleSplitOrientation={() =>
+                    setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'))
+                  }
                   modelKey={stlModelKey}
                   renderMode={lastRenderMode}
                 />

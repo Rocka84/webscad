@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useCallback, useImperativeHandle } 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { Grid, Maximize2, Box, Layers, Film } from 'lucide-react';
+import { Grid, Maximize2, Box, Layers, Film, SplitSquareVertical, SplitSquareHorizontal } from 'lucide-react';
 import { parseOffMesh } from '../services/offParser';
 
 export interface Viewport3DHandle {
@@ -19,6 +19,8 @@ interface Viewport3DProps {
   isAnimationOpen?: boolean;
   hasAnimationHint?: boolean;
   onToggleAnimation?: () => void;
+  splitOrientation?: 'stacked' | 'side-by-side';
+  onToggleSplitOrientation?: () => void;
   modelKey?: string;
   renderMode?: 'preview' | 'render';
 }
@@ -52,6 +54,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       isAnimationOpen = false,
       hasAnimationHint = false,
       onToggleAnimation,
+      splitOrientation = 'stacked',
+      onToggleSplitOrientation,
       modelKey = ''
     },
     ref
@@ -611,25 +615,52 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         </button>
       </div>
 
-      {/* Animation ($t) Toggle (Bottom Right) */}
-      {onToggleAnimation && (
-        <button
-          type="button"
-          onClick={onToggleAnimation}
-          aria-pressed={Boolean(isAnimationOpen)}
-          title="Animation ($t) ein-/ausblenden"
-          className={`absolute bottom-3 right-3 h-8 px-2.5 rounded-xl backdrop-blur-md border flex items-center gap-1.5 text-[11px] font-mono shadow-lg transition-all active:scale-95 z-10 ${
-            isAnimationOpen
-              ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
-              : 'bg-slate-900/80 hover:bg-slate-800/90 border-slate-800 text-slate-300'
-          }`}
-        >
-          <Film className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">$t</span>
-          {hasAnimationHint && !isAnimationOpen && (
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+      {/* Bottom Right: Split-Orientation & Animation ($t) Toggles */}
+      {(onToggleSplitOrientation || onToggleAnimation) && (
+        <div className="absolute bottom-3 right-3 flex items-center gap-1.5 z-10">
+          {onToggleSplitOrientation && (
+            <button
+              type="button"
+              onClick={onToggleSplitOrientation}
+              title={
+                splitOrientation === 'side-by-side'
+                  ? 'Übereinander anordnen (aktuell: Nebeneinander)'
+                  : 'Nebeneinander anordnen (aktuell: Übereinander)'
+              }
+              aria-label={
+                splitOrientation === 'side-by-side'
+                  ? 'Geteilte Ansicht auf Übereinander wechseln'
+                  : 'Geteilte Ansicht auf Nebeneinander wechseln'
+              }
+              className="w-8 h-8 rounded-xl backdrop-blur-md border bg-slate-900/80 hover:bg-slate-800/90 border-slate-800 text-slate-300 hover:text-amber-300 flex items-center justify-center shadow-lg transition-all active:scale-95"
+            >
+              {splitOrientation === 'side-by-side' ? (
+                <SplitSquareVertical className="w-3.5 h-3.5" />
+              ) : (
+                <SplitSquareHorizontal className="w-3.5 h-3.5" />
+              )}
+            </button>
           )}
-        </button>
+          {onToggleAnimation && (
+            <button
+              type="button"
+              onClick={onToggleAnimation}
+              aria-pressed={Boolean(isAnimationOpen)}
+              title="Animation ($t) ein-/ausblenden"
+              className={`h-8 px-2.5 rounded-xl backdrop-blur-md border flex items-center gap-1.5 text-[11px] font-mono shadow-lg transition-all active:scale-95 ${
+                isAnimationOpen
+                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                  : 'bg-slate-900/80 hover:bg-slate-800/90 border-slate-800 text-slate-300'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">$t</span>
+              {hasAnimationHint && !isAnimationOpen && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+              )}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

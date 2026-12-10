@@ -239,7 +239,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={() => setShowExportMenu((prev) => !prev)}
-            title="Exportieren & Teilen"
+            title="Exportieren & Teilen (STL: F7)"
             className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all flex items-center justify-center"
           >
             <Download className="w-4 h-4" />
@@ -276,7 +276,7 @@ export const Header: React.FC<HeaderProps> = ({
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
                 >
                   <span>STL Datei (.stl)</span>
-                  <span className="text-[10px] text-amber-400 font-mono">3D-Druck</span>
+                  <span className="text-[10px] text-amber-400 font-mono">F7 • STL</span>
                 </button>
                 <button
                   type="button"
