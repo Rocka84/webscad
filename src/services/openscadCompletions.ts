@@ -9,6 +9,9 @@ import {
   snippetCompletion
 } from '@codemirror/autocomplete';
 import { ProjectFileContent, fileContentToString } from './projectUtils';
+import { WEBSCAD_VERSION_INFO } from './runtimeVars';
+
+const [WEBSCAD_VER_MAJOR, WEBSCAD_VER_MINOR, WEBSCAD_VER_PATCH] = WEBSCAD_VERSION_INFO.vector;
 
 export type OpenScadSymbolKind =
   | 'keyword'
@@ -501,6 +504,25 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     kind: 'special',
     signature: '$t -> 0..1',
     description: 'Animations-Fortschritt zwischen 0 und 1.'
+  },
+  {
+    name: '$webscad',
+    kind: 'special',
+    signature: '$webscad -> true',
+    description:
+      'In WebSCAD immer true (in Desktop-OpenSCAD undef). Warnungsfreie Prüfung: !is_undef($webscad) && $webscad'
+  },
+  {
+    name: '$webscad_version',
+    kind: 'special',
+    signature: '$webscad_version -> [major, minor, patch]',
+    description: `WebSCAD-Version als Vektor [${WEBSCAD_VER_MAJOR}, ${WEBSCAD_VER_MINOR}, ${WEBSCAD_VER_PATCH}] (analog zu version(), vergleichbar mit >=).`
+  },
+  {
+    name: '$webscad_version_num',
+    kind: 'special',
+    signature: '$webscad_version_num -> number',
+    description: `WebSCAD-Version als Ganzzahl ${WEBSCAD_VERSION_INFO.num} (Major*10000 + Minor*100 + Patch, analog zu version_num()).`
   },
   {
     name: '$children',

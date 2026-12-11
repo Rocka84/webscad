@@ -7,6 +7,7 @@
 import { extractCsgDebugScad } from '../services/csgModifiers';
 import { BUILTIN_FONT_FILES, isFontFile, sanitizeFontPath } from '../services/fontUtils';
 import { RemoteUrlResolver, RemoteUrlSummary } from '../services/remoteUrlResolver';
+import { prependRuntimeSpecialVars } from '../services/runtimeVars';
 
 export type RenderMode = 'preview' | 'render';
 
@@ -329,25 +330,6 @@ async function createMountedInstance(
   }
 
   return { instance, fs, inPath, presetArgs };
-}
-
-/**
- * Prepends `$preview` and optional `$t` on line 1 of the ephemeral Emscripten VFS copy
- * (without adding a newline, preserving error line numbers and Customizer `-p/-P` presets).
- * OpenSCAD CLI's `-D` appends assignments at the end of the AST, after top-level variables evaluate.
- */
-function prependRuntimeSpecialVars(
-  code: string,
-  options: { preview: boolean; animationTime?: number }
-): string {
-  const assignments: string[] = [`$preview = ${options.preview ? 'true' : 'false'};`];
-  if (typeof options.animationTime === 'number' && Number.isFinite(options.animationTime)) {
-    const clamped = Math.max(0, Math.min(1, options.animationTime));
-    const formatted = Number(clamped.toFixed(6));
-    assignments.push(`$t = ${formatted};`);
-  }
-  const cleanCode = code.startsWith('\uFEFF') ? code.slice(1) : code;
-  return `${assignments.join(' ')} ${cleanCode}`;
 }
 
 async function compileSnippetToStl(
