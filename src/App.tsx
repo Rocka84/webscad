@@ -254,6 +254,7 @@ export function App() {
   const [missingIncludes, setMissingIncludes] = useState<string[]>([]);
   const [isResolvingInclude, setIsResolvingInclude] = useState(false);
   const [resolveProgressText, setResolveProgressText] = useState<string | null>(null);
+  const [hasRemoteUrls, setHasRemoteUrls] = useState(false);
 
   // Hidden inputs & refs
   const addFilesInputRef = useRef<HTMLInputElement>(null);
@@ -577,6 +578,7 @@ export function App() {
         setStdout(result.stdout);
         setStderr(result.stderr);
         setDurationMs(result.durationMs);
+        setHasRemoteUrls(Boolean(result.remoteUrls && result.remoteUrls.length > 0));
         checkMissingInclude(result.stderr);
         if (
           result.mode === 'render' &&
@@ -3203,6 +3205,7 @@ export function App() {
       setStdout(res.stdout);
       setStderr(res.stderr);
       setDurationMs(res.durationMs);
+      setHasRemoteUrls(Boolean(res.remoteUrls && res.remoteUrls.length > 0));
       checkMissingInclude(res.stderr);
       renderedStlCacheKeyRef.current = animation.isOpen ? '' : currentRenderKey;
       return finalStl;
@@ -3928,6 +3931,13 @@ export function App() {
           setStderr('');
         }}
         durationMs={durationMs}
+        hasRemoteUrls={hasRemoteUrls}
+        onReloadRemoteUrls={() => {
+          openscadService.clearRemoteUrlCache();
+          renderedStlCacheKeyRef.current = '';
+          showToast('Externe URLs werden neu geladen…');
+          handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
+        }}
       />
 
       {/* Shared Link Loading / Auth / Error Overlay (z-40 stays strictly below z-50 settings modals) */}

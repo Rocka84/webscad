@@ -99,9 +99,10 @@ export function extractMissingIncludesFromLog(log: string): string[] {
   while ((match = regex.exec(log)) !== null) {
     const rawTarget = (match[1] || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
     const rawInFile = (match[2] || '').trim();
-    if (!rawTarget) continue;
+    if (!rawTarget || /^https?:\/\//i.test(rawTarget)) continue;
 
     let resolved = normalizeSegments(rawTarget);
+    if (resolved.startsWith('__webscad_url/')) continue;
     if (rawInFile) {
       const inFileNorm = normalizeSegments(rawInFile);
       if (inFileNorm.startsWith('libraries/')) {

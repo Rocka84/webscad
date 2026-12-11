@@ -6,6 +6,7 @@
 
 import { extractCsgDebugScad } from '../services/csgModifiers';
 import { BUILTIN_FONT_FILES, isFontFile, sanitizeFontPath } from '../services/fontUtils';
+import { RemoteUrlResolver, RemoteUrlSummary } from '../services/remoteUrlResolver';
 
 export type RenderMode = 'preview' | 'render';
 
@@ -57,6 +58,10 @@ interface SetFontsRequest {
   fonts?: Record<string, Uint8Array>;
 }
 
+interface ClearUrlCacheRequest {
+  type: 'clear-url-cache';
+}
+
 interface CompileSuccess {
   type: 'success';
   id: string;
@@ -70,6 +75,7 @@ interface CompileSuccess {
   stdout: string;
   stderr: string;
   durationMs: number;
+  remoteUrls?: RemoteUrlSummary[];
 }
 
 interface ExtractParamsSuccess {
@@ -110,6 +116,21 @@ let factoryFn: any = null;
 let initPromise: Promise<void> | null = null;
 let bundledFonts: Array<{ name: string; bytes: Uint8Array }> = [];
 let cachedUserFonts: Record<string, Uint8Array> = {};
+const remoteUrlResolver = new RemoteUrlResolver();
+
+function formatRemoteUrlLogLines(loadedUrls: RemoteUrlSummary[]): string {
+  if (loadedUrls.length === 0) return '';
+  return (
+    loadedUrls
+      .map((u) => {
+        const kbText = `${Math.max(0.1, u.bytes / 1024).toFixed(1)} KB`;
+        const prefix = u.fromCache ? 'URL (Cache)' : 'URL geladen';
+        const via = u.fetchUrl !== u.url ? ` → ${u.fetchUrl}` : '';
+        return `${prefix}: ${u.url}${via} (${kbText})`;
+      })
+      .join('\n') + '\n'
+  );
+}
 
 async function ensureInitialized(): Promise<void> {
   if (compiledModule && factoryFn) return;
@@ -372,9 +393,16 @@ async function compileSnippetToStl(
   }
 }
 
-self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | SetFontsRequest>) => {
+self.onmessage = async (
+  e: MessageEvent<CompileRequest | ExtractParamsRequest | SetFontsRequest | ClearUrlCacheRequest>
+) => {
   const data = e.data;
   if (!data) return;
+
+  if (data.type === 'clear-url-cache') {
+    remoteUrlResolver.clearCache();
+    return;
+  }
 
   if (data.type === 'set-fonts') {
     const nextFonts: Record<string, Uint8Array> = {};
@@ -397,11 +425,19 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
     let capturedStderr = '';
 
     try {
+      const resolved = await remoteUrlResolver.resolveForWorkspace({
+        code,
+        files,
+        libraries,
+        mainPath,
+        mode: 'extract-params'
+      });
+
       const { instance, fs, inPath } = await createMountedInstance(
         libraries,
-        files,
+        resolved.files,
         mainPath,
-        code,
+        resolved.code,
         id,
         (text) => {
           capturedStdout += text + '\n';
@@ -468,11 +504,23 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
   let capturedStderr = '';
 
   try {
+    const resolved = await remoteUrlResolver.resolveForWorkspace({
+      code,
+      files,
+      libraries,
+      mainPath,
+      parameterValues,
+      mode: 'compile'
+    });
+    if (resolved.loadedUrls.length > 0) {
+      capturedStdout += formatRemoteUrlLogLines(resolved.loadedUrls);
+    }
+
     const isPreview = mode === 'preview' && format === 'stl';
 
     if (isPreview) {
       // Combined single WASM pass emitting both CSG tree (for #/% debug modifiers) and colored OFF
-      const runtimeCode = prependRuntimeSpecialVars(code, {
+      const runtimeCode = prependRuntimeSpecialVars(resolved.code, {
         preview: true,
         animationTime
       });
@@ -483,7 +531,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
       {
         const { instance, fs, inPath, presetArgs } = await createMountedInstance(
           libraries,
-          files,
+          resolved.files,
           mainPath,
           runtimeCode,
           `${id}_main`,
@@ -493,7 +541,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
           (text) => {
             capturedStderr += text + '\n';
           },
-          parameterValues,
+          resolved.parameterValues,
           fonts
         );
 
@@ -547,7 +595,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
           highlightStl = await compileSnippetToStl(
             extracted.highlightScad,
             libraries,
-            files,
+            resolved.files,
             baseDir,
             `${id}_hl`,
             animationTime,
@@ -558,7 +606,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
           backgroundStl = await compileSnippetToStl(
             extracted.backgroundScad,
             libraries,
-            files,
+            resolved.files,
             baseDir,
             `${id}_bg`,
             animationTime,
@@ -589,7 +637,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
           backgroundStl,
           stdout: capturedStdout,
           stderr: capturedStderr,
-          durationMs
+          durationMs,
+          remoteUrls: resolved.loadedUrls
         } as CompileSuccess,
         transfers
       );
@@ -597,13 +646,13 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
     }
 
     // Full Render (F6) or 3MF/STL export ($preview=false, no debug modifiers)
-    const runtimeCode = prependRuntimeSpecialVars(code, {
+    const runtimeCode = prependRuntimeSpecialVars(resolved.code, {
       preview: false,
       animationTime
     });
     const { instance, fs, inPath, presetArgs } = await createMountedInstance(
       libraries,
-      files,
+      resolved.files,
       mainPath,
       runtimeCode,
       id,
@@ -613,7 +662,7 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
       (text) => {
         capturedStderr += text + '\n';
       },
-      parameterValues,
+      resolved.parameterValues,
       fonts
     );
 
@@ -644,7 +693,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
           backgroundStl: null,
           stdout: capturedStdout,
           stderr: capturedStderr,
-          durationMs
+          durationMs,
+          remoteUrls: resolved.loadedUrls
         } as CompileSuccess,
         [buffer]
       );
@@ -688,7 +738,8 @@ self.onmessage = async (e: MessageEvent<CompileRequest | ExtractParamsRequest | 
         backgroundStl: null,
         stdout: capturedStdout,
         stderr: capturedStderr,
-        durationMs
+        durationMs,
+        remoteUrls: resolved.loadedUrls
       } as CompileSuccess,
       [stlBuffer]
     );

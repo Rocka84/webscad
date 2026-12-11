@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Trash2, Info, CheckCircle2, AlertTriangle, AlertCircle } from 'lucide-react';
+import { X, Trash2, Info, AlertTriangle, AlertCircle, RefreshCw } from 'lucide-react';
 
 interface ConsoleDrawerProps {
   isOpen: boolean;
@@ -8,6 +8,8 @@ interface ConsoleDrawerProps {
   stderr: string;
   onClear: () => void;
   durationMs?: number;
+  hasRemoteUrls?: boolean;
+  onReloadRemoteUrls?: () => void;
 }
 
 export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
@@ -16,7 +18,9 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
   stdout,
   stderr,
   onClear,
-  durationMs
+  durationMs,
+  hasRemoteUrls = false,
+  onReloadRemoteUrls
 }) => {
   if (!isOpen) return null;
 
@@ -40,6 +44,16 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
+          {hasRemoteUrls && onReloadRemoteUrls && (
+            <button
+              type="button"
+              onClick={onReloadRemoteUrls}
+              title="Externe URL-Dateien neu laden (Cache leeren)"
+              className="p-1 hover:bg-slate-800 text-cyan-400 hover:text-cyan-300 rounded"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             onClick={onClear}
             title="Konsole leeren"
@@ -106,6 +120,16 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
               return (
                 <div key={idx} className="text-slate-400 text-[11px]">
                   {line}
+                </div>
+              );
+            }
+
+            // External URL fetch/cache info
+            if (trimmed.startsWith('URL geladen:') || trimmed.startsWith('URL (Cache):')) {
+              return (
+                <div key={idx} className="text-cyan-300 text-[11px] flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                  <span className="whitespace-pre-wrap break-all">{line}</span>
                 </div>
               );
             }

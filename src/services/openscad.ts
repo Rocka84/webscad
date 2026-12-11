@@ -1,4 +1,6 @@
 // Service managing OpenSCAD WASM Worker interactions
+import type { RemoteUrlSummary } from './remoteUrlResolver';
+export type { RemoteUrlSummary };
 
 export type RenderMode = 'preview' | 'render';
 
@@ -31,6 +33,7 @@ export interface CompileResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  remoteUrls?: RemoteUrlSummary[];
 }
 
 export interface ExtractParamsResult {
@@ -95,7 +98,8 @@ class OpenSCADService {
               backgroundStl: data.backgroundStl ?? null,
               stdout: data.stdout,
               stderr: data.stderr,
-              durationMs: data.durationMs
+              durationMs: data.durationMs,
+              remoteUrls: data.remoteUrls
             });
           }
           return;
@@ -155,6 +159,10 @@ class OpenSCADService {
       return;
     }
     this.worker.postMessage({ type: 'set-fonts', fonts });
+  }
+
+  public clearRemoteUrlCache(): void {
+    this.worker?.postMessage({ type: 'clear-url-cache' });
   }
 
   public onReady(fn: ReadyListener): () => void {
