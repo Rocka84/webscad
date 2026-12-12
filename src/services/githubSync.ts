@@ -36,16 +36,14 @@ import {
   toRepoPath
 } from './gitUtils';
 import { normalizeRelativePath } from './fileTreeUtils';
-
-const DEFAULT_STARTER_SCAD =
-  '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
+import { getDefaultBlankScad, t } from '../i18n';
 
 export class GitHubDivergedError extends Error {
   public readonly remoteHeadSha?: string;
   public readonly remoteBehindBy?: number;
 
   constructor(
-    message = 'Auf GitHub liegen neuere Commits vor. Bitte zuerst Pull ausführen.',
+    message = t('ghSync.divergedDefault'),
     remoteHeadSha?: string,
     remoteBehindBy?: number
   ) {
@@ -239,7 +237,7 @@ export class GitHubSyncService {
   }> {
     const loaded = await this.storage.getProject(projectId);
     if (!loaded || loaded.meta.storageType !== 'github' || !loaded.meta.github) {
-      throw new Error('GitHub-verknüpftes Projekt wurde nicht gefunden.');
+      throw new Error(t('ghSync.projectNotFound'));
     }
     const gitState = (await this.gitStateStore.get(projectId)) || {
       id: projectId,
@@ -317,7 +315,7 @@ export class GitHubSyncService {
       if (workingFiles[starterPath] !== undefined) {
         starterPath = 'webscad_main.scad';
       }
-      workingFiles[starterPath] = DEFAULT_STARTER_SCAD;
+      workingFiles[starterPath] = getDefaultBlankScad();
     }
 
     const now = Date.now();
@@ -380,7 +378,7 @@ export class GitHubSyncService {
   ): Promise<GitHubLinkPreview> {
     const loaded = await this.storage.getProject(projectId);
     if (!loaded) {
-      throw new Error('Ausgangsprojekt konnte nicht geladen werden.');
+      throw new Error(t('ghSync.sourceLoadFailed'));
     }
 
     const repoInfo = await this.api.getRepo(options.owner.trim(), options.repo.trim());
@@ -464,7 +462,7 @@ export class GitHubSyncService {
   }> {
     const loaded = await this.storage.getProject(projectId);
     if (!loaded) {
-      throw new Error('Quellprojekt konnte nicht geladen werden.');
+      throw new Error(t('ghSync.sourceLoadFailed'));
     }
 
     const preview = await this.previewLinkExistingProject(projectId, options);
@@ -584,7 +582,7 @@ export class GitHubSyncService {
   }> {
     const loaded = await this.storage.getProject(projectId);
     if (!loaded) {
-      throw new Error('Projekt wurde nicht gefunden.');
+      throw new Error(t('ghSync.genericProjectNotFound'));
     }
 
     const now = Date.now();
@@ -686,7 +684,7 @@ export class GitHubSyncService {
   ): Promise<{ meta: ProjectMeta; gitState: GitHubProjectStateRecord; commit: GitHubLocalCommit }> {
     const cleanMessage = options.message.trim();
     if (!cleanMessage) {
-      throw new Error('Bitte eine Commit-Nachricht eingeben.');
+      throw new Error(t('ghSync.enterCommitMessage'));
     }
 
     const { meta, files, gitState } = await this.loadGitProjectOrThrow(projectId);
@@ -695,7 +693,7 @@ export class GitHubSyncService {
 
     const selectedChanges = diff.changes.filter((c) => !pathFilter || pathFilter.has(c.path));
     if (selectedChanges.length === 0) {
-      throw new Error('Keine ausgewählten Änderungen zum Committen vorhanden.');
+      throw new Error(t('ghSync.noSelectedChanges'));
     }
 
     const nextHeadFiles: Record<string, ProjectFileContent> = { ...gitState.headFiles };
@@ -723,7 +721,7 @@ export class GitHubSyncService {
     }
 
     if (commitChanges.length === 0) {
-      throw new Error('Keine gültigen Änderungen für den Commit gefunden.');
+      throw new Error(t('ghSync.noValidChanges'));
     }
 
     const commit: GitHubLocalCommit = {
@@ -768,7 +766,7 @@ export class GitHubSyncService {
   }> {
     const { meta, files, gitState } = await this.loadGitProjectOrThrow(projectId);
     if (gitState.unpushedCommits.length === 0) {
-      throw new Error('Es gibt keinen unpushten lokalen Commit zum Zurücknehmen.');
+      throw new Error(t('ghSync.noUnpushedCommitToUndo'));
     }
 
     const remaining = gitState.unpushedCommits.slice(0, -1);
@@ -829,9 +827,7 @@ export class GitHubSyncService {
     }
 
     if (Object.keys(nextFiles).length === 0) {
-      throw new Error(
-        'Die letzte Datei kann nicht verworfen werden, solange kein Basis-Commit existiert.'
-      );
+      throw new Error(t('ghSync.cannotDiscardLastWithoutBase'));
     }
 
     const nextActive =
@@ -867,9 +863,7 @@ export class GitHubSyncService {
     options?: { onProgress?: GitHubTransferProgressCallback }
   ): Promise<GitHubPushResult> {
     if (!this.api.isSignedIn()) {
-      throw new GitHubAuthError(
-        'Zum Pushen bitte zuerst ein GitHub-Token in den GitHub-Einstellungen hinterlegen.'
-      );
+      throw new GitHubAuthError(t('ghSync.tokenRequiredToPush'));
     }
 
     const { meta, gh, files, gitState } = await this.loadGitProjectOrThrow(projectId);
@@ -906,7 +900,7 @@ export class GitHubSyncService {
         );
         await this.storage.updateMeta(projectId, divergedMeta);
         throw new GitHubDivergedError(
-          'Das GitHub-Repository enthält bereits Commits. Bitte zuerst Pull ausführen.',
+          t('ghSync.repoNotEmptyPullFirst'),
           remoteHead.commitSha,
           1
         );
@@ -938,7 +932,7 @@ export class GitHubSyncService {
       );
       await this.storage.updateMeta(projectId, divergedMeta);
       throw new GitHubDivergedError(
-        `Auf GitHub gibt es ${behindBy} neuere(n) Commit(s). Bitte zuerst Pull ausführen, bevor du pushst.`,
+        t('ghSync.behindPullBeforePush', { count: behindBy }),
         remoteHead?.commitSha,
         behindBy
       );
@@ -968,9 +962,7 @@ export class GitHubSyncService {
             (ch) => ch.action !== 'delete' && ch.content !== undefined
           );
           if (!firstAdd || firstAdd.content === undefined) {
-            throw new Error(
-              'Der erste Commit in ein leeres Repository muss mindestens eine Datei enthalten.'
-            );
+            throw new Error(t('ghSync.firstCommitNeedsFile'));
           }
 
           const init = await this.api.initializeEmptyRepoFile(
@@ -1417,7 +1409,7 @@ export class GitHubSyncService {
     }
 
     if (Object.keys(nextWorkingFiles).length === 0) {
-      nextWorkingFiles['main.scad'] = DEFAULT_STARTER_SCAD;
+      nextWorkingFiles['main.scad'] = getDefaultBlankScad();
     }
 
     const rebased = replayCommitsFromBase(
@@ -1585,7 +1577,7 @@ export class GitHubSyncService {
     }
 
     if (Object.keys(nextWorkingFiles).length === 0) {
-      nextWorkingFiles['main.scad'] = DEFAULT_STARTER_SCAD;
+      nextWorkingFiles['main.scad'] = getDefaultBlankScad();
     }
 
     const rebased = replayCommitsFromBase(
@@ -1661,21 +1653,19 @@ export class GitHubSyncService {
     divergedFromUpstream: boolean;
   }> {
     if (!this.api.isSignedIn()) {
-      throw new GitHubAuthError(
-        'Zum Anlegen eines Forks bitte zuerst ein GitHub-Token in den GitHub-Einstellungen hinterlegen.'
-      );
+      throw new GitHubAuthError(t('ghSync.tokenRequiredToFork'));
     }
 
     const { meta, gh, files, gitState } = await this.loadGitProjectOrThrow(projectId);
     const user = this.api.getUserInfo() || (await this.api.verifyConnection());
 
     if (gh.owner.toLowerCase() === user.login.toLowerCase()) {
-      throw new Error(
-        `Dieses Repository gehört bereits deinem Konto (@${user.login}). Prüfe stattdessen die Schreibrechte deines Tokens („Contents: Read and write“).`
-      );
+      throw new Error(t('ghSync.forkAlreadyYours', { login: user.login }));
     }
 
-    options?.onProgress?.(`Erstelle Fork von ${gh.owner}/${gh.repo}…`);
+    options?.onProgress?.(
+      t('ghSync.creatingForkProgress', { owner: gh.owner, repo: gh.repo })
+    );
     const forkRepo = await this.api.forkRepo(gh.owner, gh.repo, {
       name: options?.forkName,
       defaultBranchOnly: false
@@ -1689,7 +1679,7 @@ export class GitHubSyncService {
     while (true) {
       forkHead = await this.api.getBranchHead(forkRepo.owner, forkRepo.name, gh.branch);
       if (forkHead || Date.now() >= deadline) break;
-      options?.onProgress?.('Warte auf Bereitstellung des GitHub-Forks…');
+      options?.onProgress?.(t('ghSync.waitingForkProgress'));
       const remaining = Math.max(0, deadline - Date.now());
       if (remaining <= 0) break;
       await new Promise((r) => setTimeout(r, Math.min(pollMs, remaining)));

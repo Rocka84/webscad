@@ -28,7 +28,9 @@ import {
   Share2
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
-import { TEMPLATES, Template } from '../data/templates';
+import { getLocalizedTemplates, Template } from '../data/templates';
+import { formatRelativeTime } from '../i18n';
+import { useI18n } from '../i18n/useI18n';
 import { ProjectStorageType } from '../services/libraryStorage';
 import { ProjectListItem } from '../services/projectRepository';
 import { DriveAuthState, GoogleDriveConfig } from '../services/googleDrive';
@@ -73,19 +75,6 @@ interface ProjectsHubModalProps {
 type StorageFilter = 'all' | 'browser' | 'gdrive' | 'github';
 type NewStartKind = 'blank' | 'template' | 'folder' | 'file' | 'github';
 
-function formatRelativeTime(ts: number): string {
-  if (!ts) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'gerade eben';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `vor ${diffMin} Min.`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `vor ${diffHours} Std.`;
-  const diffDays = Math.floor(diffHours / 24);
-  if (diffDays < 30) return `vor ${diffDays} T.`;
-  return new Date(ts).toLocaleDateString('de-DE');
-}
-
 export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
   isOpen,
   onClose,
@@ -116,6 +105,8 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
   onShareProject,
   onOpenLibraries
 }) => {
+  const { t, tPlural, locale } = useI18n();
+  const templates = useMemo(() => getLocalizedTemplates(locale), [locale]);
   const [filter, setFilter] = useState<StorageFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showCreatePanel, setShowCreatePanel] = useState(false);
@@ -124,7 +115,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newStorage, setNewStorage] = useState<ProjectStorageType>('browser');
   const [startKind, setStartKind] = useState<NewStartKind>('blank');
-  const [selectedTemplateId, setSelectedTemplateId] = useState(TEMPLATES[0].id);
+  const [selectedTemplateId, setSelectedTemplateId] = useState(templates[0].id);
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -164,7 +155,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
   if (!isOpen) return null;
 
   const selectedTemplate =
-    TEMPLATES.find((t) => t.id === selectedTemplateId) || TEMPLATES[0];
+    templates.find((item) => item.id === selectedTemplateId) || templates[0];
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,7 +169,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
     }
 
     if (newStorage === 'gdrive' && !driveReady) {
-      setCreateError('Bitte zuerst Google Drive verbinden & einen Basisordner auswählen.');
+      setCreateError(t('hub.driveRequiredError'));
       return;
     }
 
@@ -199,7 +190,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
     const fallbackName =
       startKind === 'template'
         ? selectedTemplate.name.replace(/\s+/g, '')
-        : `Projekt_${new Date().toISOString().slice(5, 10)}`;
+        : `${t('hub.defaultNewProjectPrefix')}_${new Date().toISOString().slice(5, 10)}`;
     const finalName = newName.trim() || fallbackName;
 
     setIsCreating(true);
@@ -213,7 +204,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
       setShowCreatePanel(false);
       onClose();
     } catch (err: unknown) {
-      setCreateError(err instanceof Error ? err.message : 'Projekt konnte nicht erstellt werden.');
+      setCreateError(err instanceof Error ? err.message : t('hub.createError'));
     } finally {
       setIsCreating(false);
     }
@@ -228,14 +219,14 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/30 text-[10px] inline-flex items-center gap-0.5">
             <AlertTriangle className="w-2.5 h-2.5" />
-            <span>Konflikt</span>
+            <span>{t('sidebar.statusConflict')}</span>
           </span>
         );
       }
       if (uncommitted > 0 || unpushed > 0) {
         const parts: string[] = [];
-        if (uncommitted > 0) parts.push(`${uncommitted} geändert`);
-        if (unpushed > 0) parts.push(`↑${unpushed} nicht gepusht`);
+        if (uncommitted > 0) parts.push(t('hub.badgeGitModified', { count: uncommitted }));
+        if (unpushed > 0) parts.push(t('hub.badgeGitUnpushed', { count: unpushed }));
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px]">
             {parts.join(' • ')}
@@ -245,13 +236,13 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
       if (gh.remoteState === 'behind') {
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px]">
-            ↓{gh.remoteBehindBy || 1} Remote
+            {t('sidebar.statusBehind', { count: gh.remoteBehindBy || 1 })}
           </span>
         );
       }
       return (
         <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px]">
-          Synchron
+          {t('sidebar.statusSynced')}
         </span>
       );
     }
@@ -260,7 +251,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
     if (proj.isRemoteOnly) {
       return (
         <span className="px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px]">
-          Nur in Cloud
+          {t('hub.badgeRemoteOnly')}
         </span>
       );
     }
@@ -268,32 +259,32 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
       case 'dirty':
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px]">
-            Änderungen lokal
+            {t('hub.badgeLocalChanges')}
           </span>
         );
       case 'syncing':
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px]">
-            Synchronisiert...
+            {t('hub.badgeSyncing')}
           </span>
         );
       case 'conflict':
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/30 text-[10px] inline-flex items-center gap-0.5">
             <AlertTriangle className="w-2.5 h-2.5" />
-            <span>Konflikt</span>
+            <span>{t('sidebar.statusConflict')}</span>
           </span>
         );
       case 'error':
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/30 text-[10px]">
-            Sync-Fehler
+            {t('sidebar.statusSyncError')}
           </span>
         );
       default:
         return (
           <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px]">
-            Synchronisiert
+            {t('hub.badgeSynced')}
           </span>
         );
     }
@@ -309,9 +300,9 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               <FolderTree className="w-4 h-4" />
             </div>
             <div>
-              <div className="text-sm font-bold text-slate-100">Projekt-Hub</div>
+              <div className="text-sm font-bold text-slate-100">{t('hub.title')}</div>
               <div className="text-[11px] text-slate-400">
-                Projekte anlegen, öffnen, als .zip exportieren &amp; verschieben
+                {t('hub.subtitle')}
               </div>
             </div>
           </div>
@@ -325,7 +316,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors active:scale-95"
             >
               <Plus className="w-4 h-4" />
-              <span>Neues Projekt</span>
+              <span>{t('hub.newProject')}</span>
             </button>
             <button
               type="button"
@@ -352,20 +343,20 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
             {driveReady ? (
               <div className="min-w-0">
                 <span className="text-slate-200 font-medium truncate">
-                  {driveAuth.user?.email || 'Google Drive verbunden'}
+                  {driveAuth.user?.email || t('hub.driveConnectedFallback')}
                 </span>
                 <span className="text-slate-500 mx-1.5">•</span>
                 <span className="text-cyan-300 font-mono text-[11px]">
-                  /{driveConfig.rootFolderName || 'Basisordner'}
+                  /{driveConfig.rootFolderName || t('hub.driveRootFallback')}
                 </span>
               </div>
             ) : driveAuth.isSignedIn ? (
               <span className="text-amber-300 font-medium">
-                Verbunden — bitte Basisordner auswählen
+                {t('hub.driveNeedsRoot')}
               </span>
             ) : (
               <span className="text-slate-400">
-                Google Drive nicht verbunden (nur Browser-Speicher aktiv)
+                {t('hub.driveNotConnected')}
               </span>
             )}
           </div>
@@ -376,13 +367,13 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                 type="button"
                 onClick={() => onRefreshProjects()}
                 disabled={isDiscoveringDrive}
-                title="Google-Drive-Ordner aktualisieren"
+                title={t('hub.refreshDriveTitle')}
                 className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 flex items-center gap-1.5 transition-colors disabled:opacity-50"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${isDiscoveringDrive ? 'animate-spin' : ''}`}
                 />
-                <span className="hidden sm:inline">Drive aktualisieren</span>
+                <span className="hidden sm:inline">{t('hub.refreshDrive')}</span>
               </button>
             )}
             <button
@@ -398,7 +389,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               }`}
             >
               <Settings className="w-3.5 h-3.5" />
-              <span>{driveReady ? 'Einstellungen' : 'Drive einrichten'}</span>
+              <span>{driveReady ? t('common.settings') : t('hub.setupDrive')}</span>
             </button>
           </div>
         </div>
@@ -413,14 +404,14 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
             />
             {githubAuth.isSignedIn && githubAuth.user ? (
               <div className="min-w-0">
-                <span className="text-slate-200 font-medium truncate">GitHub verbunden:</span>
+                <span className="text-slate-200 font-medium truncate">{t('hub.githubConnected')}</span>
                 <span className="text-emerald-300 font-mono text-[11px] ml-1.5">
                   @{githubAuth.user.login}
                 </span>
               </div>
             ) : (
               <span className="text-slate-400 truncate">
-                GitHub nicht angemeldet (öffentliche Repos ohne Token importierbar)
+                {t('hub.githubNotSignedIn')}
               </span>
             )}
           </div>
@@ -435,7 +426,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               className="h-8 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 flex items-center gap-1.5 transition-colors font-medium"
             >
               <FolderGit2 className="w-3.5 h-3.5" />
-              <span>Repo importieren</span>
+              <span>{t('hub.importRepo')}</span>
             </button>
             <button
               type="button"
@@ -446,7 +437,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1.5 transition-colors font-medium"
             >
               <Settings className="w-3.5 h-3.5" />
-              <span>{githubAuth.isSignedIn ? 'Token' : 'GitHub einrichten'}</span>
+              <span>{githubAuth.isSignedIn ? t('hub.tokenButton') : t('hub.setupGitHub')}</span>
             </button>
           </div>
         </div>
@@ -455,7 +446,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
         {(loadingProjectId || transferMessage) && (
           <div className="px-4 py-2 bg-cyan-500/15 border-b border-cyan-500/30 flex items-center gap-2 text-xs text-cyan-200 shrink-0">
             <Loader2 className="w-4 h-4 animate-spin text-cyan-400 shrink-0" />
-            <span className="truncate">{transferMessage || 'Projekt wird geladen...'}</span>
+            <span className="truncate">{transferMessage || t('hub.loadingProject')}</span>
           </div>
         )}
 
@@ -469,7 +460,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
             >
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-amber-300 font-mono">
-                  Neues Projekt anlegen
+                  {t('hub.createTitle')}
                 </span>
                 <button
                   type="button"
@@ -482,7 +473,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Projektname</label>
+                  <label className="block text-[11px] text-slate-400 mb-1">{t('hub.projectNameLabel')}</label>
                   <input
                     type="text"
                     value={newName}
@@ -490,14 +481,14 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     placeholder={
                       startKind === 'template'
                         ? selectedTemplate.name.replace(/\s+/g, '')
-                        : 'z. B. Gehaeuse_V2'
+                        : t('hub.projectNamePlaceholder')
                     }
                     className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl px-3 text-xs text-slate-100 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Speicherort</label>
+                  <label className="block text-[11px] text-slate-400 mb-1">{t('hub.storageLabel')}</label>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
@@ -509,7 +500,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                       }`}
                     >
                       <HardDrive className="w-3.5 h-3.5" />
-                      <span>Browser</span>
+                      <span>{t('common.browser')}</span>
                     </button>
                     <button
                       type="button"
@@ -521,7 +512,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                       }`}
                     >
                       <Cloud className="w-3.5 h-3.5" />
-                      <span>Drive</span>
+                      <span>{t('common.drive')}</span>
                     </button>
                   </div>
                 </div>
@@ -529,7 +520,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
 
               {newStorage === 'gdrive' && !driveReady && (
                 <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 text-[11px] text-amber-200">
-                  <span>Für Google-Drive-Projekte bitte zuerst anmelden &amp; Basisordner wählen.</span>
+                  <span>{t('hub.driveRequiredHint')}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -538,13 +529,13 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     }}
                     className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold shrink-0"
                   >
-                    Einrichten
+                    {t('hub.setupAction')}
                   </button>
                 </div>
               )}
 
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Startinhalt</label>
+                <label className="block text-[11px] text-slate-400 mb-1">{t('hub.startContentLabel')}</label>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-xs">
                   <button
                     type="button"
@@ -556,7 +547,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     }`}
                   >
                     <FileCode className="w-3.5 h-3.5" />
-                    <span>Leer</span>
+                    <span>{t('hub.startBlank')}</span>
                   </button>
                   <button
                     type="button"
@@ -568,7 +559,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     }`}
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Vorlage</span>
+                    <span>{t('hub.startTemplate')}</span>
                   </button>
                   <button
                     type="button"
@@ -580,7 +571,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     }`}
                   >
                     <FolderPlus className="w-3.5 h-3.5" />
-                    <span>Ordner</span>
+                    <span>{t('hub.startFolder')}</span>
                   </button>
                   <button
                     type="button"
@@ -592,7 +583,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     }`}
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>ZIP / Datei</span>
+                    <span>{t('hub.startFile')}</span>
                   </button>
                   <button
                     type="button"
@@ -604,14 +595,14 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     }`}
                   >
                     <GitHubIcon className="w-3.5 h-3.5" />
-                    <span>GitHub-Repo</span>
+                    <span>{t('hub.startGitHub')}</span>
                   </button>
                 </div>
               </div>
 
               {startKind === 'template' && (
                 <div className="space-y-1.5">
-                  {TEMPLATES.map((tmpl) => (
+                  {templates.map((tmpl) => (
                     <button
                       key={tmpl.id}
                       type="button"
@@ -648,7 +639,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                   onClick={() => setShowCreatePanel(false)}
                   className="h-9 px-3 rounded-xl bg-slate-800 text-slate-300 text-xs font-medium"
                 >
-                  Abbrechen
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -658,12 +649,12 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                   {isCreating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>
                     {startKind === 'github'
-                      ? 'GitHub-Repo wählen...'
+                      ? t('hub.submitGitHub')
                       : startKind === 'folder'
-                      ? 'Ordner auswählen...'
+                      ? t('hub.submitFolder')
                       : startKind === 'file'
-                      ? 'ZIP / Datei wählen...'
-                      : 'Projekt erstellen'}
+                      ? t('hub.submitFile')
+                      : t('hub.submitCreate')}
                   </span>
                 </button>
               </div>
@@ -682,7 +673,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Alle ({counts.all})
+                {t('hub.filterAll', { count: counts.all })}
               </button>
               <button
                 type="button"
@@ -694,7 +685,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                 }`}
               >
                 <HardDrive className="w-3 h-3" />
-                <span>Browser ({counts.browser})</span>
+                <span>{t('hub.filterBrowser', { count: counts.browser })}</span>
               </button>
               <button
                 type="button"
@@ -706,7 +697,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                 }`}
               >
                 <Cloud className="w-3 h-3" />
-                <span>Drive ({counts.gdrive})</span>
+                <span>{t('hub.filterDrive', { count: counts.gdrive })}</span>
               </button>
               <button
                 type="button"
@@ -718,7 +709,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                 }`}
               >
                 <GitHubIcon className="w-3 h-3" />
-                <span>GitHub ({counts.github})</span>
+                <span>{t('hub.filterGitHub', { count: counts.github })}</span>
               </button>
             </div>
 
@@ -728,7 +719,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Projekt filtern..."
+                placeholder={t('hub.searchPlaceholder')}
                 className="w-full h-9 bg-slate-950/70 border border-slate-800 focus:border-amber-400 rounded-xl pl-9 pr-7 text-xs text-slate-200 focus:outline-none"
               />
               {searchQuery && (
@@ -748,7 +739,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
             {filteredProjects.length === 0 ? (
               <div className="py-10 text-center space-y-2 text-xs text-slate-500">
                 <FolderTree className="w-8 h-8 mx-auto opacity-40" />
-                <div>Keine Projekte für diesen Filter gefunden</div>
+                <div>{t('hub.noProjectsFound')}</div>
               </div>
             ) : (
               filteredProjects.map((proj) => {
@@ -841,7 +832,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                               {isActive && (
                                 <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold inline-flex items-center gap-0.5">
                                   <CheckCircle2 className="w-2.5 h-2.5" />
-                                  <span>Aktiv</span>
+                                  <span>{t('hub.activeBadge')}</span>
                                 </span>
                               )}
                               <span
@@ -854,12 +845,12 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                                 }`}
                               >
                                 {isGDrive
-                                  ? 'Google Drive'
+                                  ? t('common.googleDrive')
                                   : isGitHub && proj.github
                                   ? `${proj.github.owner}/${proj.github.repo} @ ${proj.github.branch}`
                                   : isGitHub
-                                  ? 'GitHub'
-                                  : 'Browser'}
+                                  ? t('common.github')
+                                  : t('common.browser')}
                               </span>
                               {renderSyncBadge(proj)}
                             </div>
@@ -867,12 +858,14 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
 
                           <div className="text-[11px] text-slate-400 font-mono truncate">
                             {proj.isRemoteOnly
-                              ? 'Zum Öffnen oder Exportieren antippen'
-                              : `${proj.fileCount} ${
-                                  proj.fileCount === 1 ? 'Datei' : 'Dateien'
-                                } (${proj.scadCount} .scad)`}
+                              ? t('hub.remoteOnlyHint')
+                              : `${proj.fileCount} ${tPlural(
+                                  proj.fileCount,
+                                  'common.fileOne',
+                                  'common.fileOther'
+                                )} (${proj.scadCount} .scad)`}
                             {proj.activeFilePath ? ` • ${proj.activeFilePath}` : ''}
-                            {proj.updatedAt ? ` • ${formatRelativeTime(proj.updatedAt)}` : ''}
+                            {proj.updatedAt ? ` • ${formatRelativeTime(proj.updatedAt, locale)}` : ''}
                           </div>
                         </div>
                       </div>
@@ -886,7 +879,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                           <button
                             type="button"
                             onClick={() => onShareProject(proj)}
-                            title="Projekt-Link teilen"
+                            title={t('hub.shareTitle')}
                             className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 flex items-center justify-center transition-colors"
                           >
                             <Share2 className="w-4 h-4" />
@@ -899,7 +892,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                               onClose();
                               onOpenGitHubSync(proj);
                             }}
-                            title="Git-Status, Commit, Push & Pull"
+                            title={t('hub.gitStatusTitle')}
                             className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-emerald-500/20 text-emerald-300 flex items-center justify-center transition-colors"
                           >
                             <GitBranch className="w-4 h-4" />
@@ -911,7 +904,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                               onClose();
                               onOpenGitHubLink(proj);
                             }}
-                            title="Mit GitHub-Repository verknüpfen"
+                            title={t('hub.linkGitHubTitle')}
                             className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-emerald-500/20 text-emerald-300 flex items-center justify-center transition-colors"
                           >
                             <Link2 className="w-4 h-4" />
@@ -920,7 +913,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                         <button
                           type="button"
                           onClick={() => onExportProjectZip(proj)}
-                          title="Als .zip exportieren"
+                          title={t('hub.exportZipTitle')}
                           className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 flex items-center justify-center transition-colors"
                         >
                           <Download className="w-4 h-4" />
@@ -930,10 +923,10 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                           onClick={() => onOpenMoveModal(proj)}
                           title={
                             isGDrive
-                              ? 'In Browser-Speicher verschieben'
+                              ? t('hub.moveToBrowserTitle')
                               : isGitHub
-                              ? 'In Browser / Google Drive verschieben'
-                              : 'Nach Google Drive verschieben'
+                              ? t('hub.moveFromGitHubTitle')
+                              : t('hub.moveToDriveTitle')
                           }
                           className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 flex items-center justify-center transition-colors"
                         >
@@ -945,7 +938,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                             setRenamingId(proj.id);
                             setRenameValue(proj.name);
                           }}
-                          title="Projekt umbenennen"
+                          title={t('hub.renameTitle')}
                           className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition-colors"
                         >
                           <Pencil className="w-4 h-4" />
@@ -953,7 +946,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                         <button
                           type="button"
                           onClick={() => onDuplicateProject(proj)}
-                          title="Projekt duplizieren"
+                          title={t('hub.duplicateTitle')}
                           className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition-colors"
                         >
                           <Copy className="w-4 h-4" />
@@ -963,18 +956,23 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                           onClick={() => {
                             const dirtyWarn =
                               isGitHub && isGitHubProjectDirty(proj)
-                                ? '\n\nACHTUNG: Es gibt noch uncommittete Änderungen oder noch nicht gepushte Commits, die dabei lokal verloren gehen!'
+                                ? t('hub.deleteGitHubDirtyWarning')
                                 : '';
                             const msg = isGDrive
-                              ? `Google-Drive-Projekt "${proj.name}" in den Google-Drive-Papierkorb verschieben und lokalen Cache entfernen?`
+                              ? t('hub.deleteDriveConfirm', { name: proj.name })
                               : isGitHub
-                              ? `Nur die lokale Browser-Kopie von "${proj.name}" löschen? Das GitHub-Repository (${proj.github?.owner}/${proj.github?.repo}) bleibt vollständig erhalten.${dirtyWarn}`
-                              : `Projekt "${proj.name}" wirklich dauerhaft aus dem Browser-Speicher löschen?`;
+                              ? t('hub.deleteGitHubConfirm', {
+                                  name: proj.name,
+                                  owner: proj.github?.owner || '',
+                                  repo: proj.github?.repo || '',
+                                  warning: dirtyWarn
+                                })
+                              : t('hub.deleteBrowserConfirm', { name: proj.name });
                             if (confirm(msg)) {
                               onDeleteProject(proj);
                             }
                           }}
-                          title="Projekt löschen"
+                          title={t('hub.deleteTitle')}
                           className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 flex items-center justify-center transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -990,7 +988,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
 
         {/* Footer */}
         <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -1000,7 +998,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
             >
               <FolderPlus className="w-4 h-4" />
-              <span>Ordner</span>
+              <span>{t('hub.footerFolder')}</span>
             </button>
             <button
               type="button"
@@ -1011,7 +1009,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
               className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
             >
               <Upload className="w-4 h-4" />
-              <span>ZIP / Datei</span>
+              <span>{t('hub.footerFile')}</span>
             </button>
             <button
               type="button"
@@ -1019,11 +1017,11 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                 onClose();
                 onOpenLibraries();
               }}
-              title="Bibliotheken & Schriftarten verwalten"
+              title={t('hub.footerLibrariesTitle')}
               className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors"
             >
               <BookOpen className="w-4 h-4 text-indigo-400" />
-              <span className="hidden sm:inline">Bibliotheken</span>
+              <span className="hidden sm:inline">{t('hub.footerLibraries')}</span>
             </button>
           </div>
 
@@ -1032,7 +1030,7 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
             onClick={onClose}
             className="h-9 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium"
           >
-            Schließen
+            {t('common.close')}
           </button>
         </div>
       </div>

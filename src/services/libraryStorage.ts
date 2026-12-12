@@ -2,6 +2,7 @@
 import { ProjectFileContent, countScadFiles, pickDefaultScadPath } from './projectUtils';
 import { ParsedFontMetadata, parseFontMetadata, sanitizeFontPath } from './fontUtils';
 import { computeWorkingTreeChanges } from './gitUtils';
+import { t } from '../i18n';
 
 export interface StoredFile {
   path: string; // e.g., "Chamfers-for-OpenSCAD/Chamfer.scad" or "parts/arm.scad"
@@ -956,7 +957,7 @@ function buildStoredFontRecord(
 ): StoredFontFile {
   const cleanPath = sanitizeFontPath(rawPath) || rawPath.replace(/^\/+/, '');
   const content = toUint8Array(rawContent);
-  const parsed = meta ?? parseFontMetadata(content, cleanPath);
+  const parsed = meta ?? parseFontMetadata(content, cleanPath, t('fonts.unknownFont'));
   const faces = parsed.faces.map((f) => ({
     family: f.family,
     style: f.style,
@@ -980,7 +981,7 @@ function normalizeStoredFontRecord(raw: Partial<StoredFontFile> & { path: string
   const parsed =
     raw.family && raw.style
       ? null
-      : parseFontMetadata(bytes, raw.path);
+      : parseFontMetadata(bytes, raw.path, t('fonts.unknownFont'));
   const faces = Array.isArray(raw.faces) && raw.faces.length > 0
     ? raw.faces
     : parsed?.faces.map((f) => ({

@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { X, AlertTriangle, HardDrive, Cloud, Copy, Loader2 } from 'lucide-react';
 import { ConflictResolution } from '../services/projectRepository';
+import { formatDateShort } from '../i18n';
+import { useI18n } from '../i18n/useI18n';
 
 export interface SyncConflictDisplayItem {
   path: string;
@@ -14,6 +16,7 @@ interface SyncConflictModalProps {
   projectName: string;
   conflicts: SyncConflictDisplayItem[];
   remoteLabel?: string;
+  remoteKind?: 'gdrive' | 'github';
   onClose: () => void;
   onResolve: (resolutions: Record<string, ConflictResolution>) => Promise<void>;
 }
@@ -23,9 +26,11 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
   projectName,
   conflicts,
   remoteLabel = 'Google Drive',
+  remoteKind,
   onClose,
   onResolve
 }) => {
+  const { t, locale } = useI18n();
   const [choices, setChoices] = useState<Record<string, ConflictResolution>>({});
   const [isApplying, setIsApplying] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -44,6 +49,9 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
 
   if (!isOpen || conflicts.length === 0) return null;
 
+  const isGitHubRemote = remoteKind ? remoteKind === 'github' : remoteLabel === 'GitHub';
+  const shortRemote = isGitHubRemote ? t('common.github') : t('common.drive');
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsApplying(true);
@@ -52,7 +60,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
       await onResolve(choices);
       onClose();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Konfliktlösung fehlgeschlagen.');
+      setErrorMsg(err instanceof Error ? err.message : t('conflict.failedFallback'));
     } finally {
       setIsApplying(false);
     }
@@ -65,7 +73,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-2 text-red-300 font-semibold text-sm">
             <AlertTriangle className="w-4 h-4 text-red-400" />
-            <span>Sync-Konflikte in „{projectName}“</span>
+            <span>{t('conflict.title', { name: projectName })}</span>
           </div>
           <button
             type="button"
@@ -79,14 +87,12 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
           <p className="text-slate-300 leading-relaxed">
-            Folgende Dateien wurden sowohl lokal als auch auf {remoteLabel} geändert. Wähle pro
-            Datei aus, welche Version erhalten bleiben soll:
+            {t('conflict.description', { remote: remoteLabel })}
           </p>
 
           <div className="space-y-2.5">
             {conflicts.map((conflict) => {
               const selected = choices[conflict.path] || 'both';
-              const shortRemote = remoteLabel === 'GitHub' ? 'GitHub' : 'Drive';
               return (
                 <div
                   key={conflict.path}
@@ -98,13 +104,13 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
                     </span>
                     {conflict.remoteModifiedTime ? (
                       <span className="text-[10px] text-slate-500 font-mono shrink-0">
-                        {shortRemote}: {new Date(conflict.remoteModifiedTime).toLocaleString('de-DE')}
+                        {shortRemote}: {formatDateShort(conflict.remoteModifiedTime, locale, true)}
                       </span>
                     ) : (conflict.remoteDeleted || conflict.localDeleted) ? (
                       <span className="text-[10px] text-red-300 font-mono shrink-0">
                         {conflict.remoteDeleted
-                          ? `${shortRemote}: gelöscht`
-                          : 'Lokal: gelöscht'}
+                          ? t('conflict.remoteDeleted', { remote: shortRemote })
+                          : t('conflict.localDeleted')}
                       </span>
                     ) : null}
                   </div>
@@ -121,7 +127,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
                     >
                       <HardDrive className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
-                        {conflict.localDeleted ? 'Lokal löschen' : 'Lokal behalten'}
+                        {conflict.localDeleted ? t('conflict.deleteLocal') : t('conflict.keepLocal')}
                       </span>
                     </button>
 
@@ -137,8 +143,8 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
                       <Cloud className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
                         {conflict.remoteDeleted
-                          ? `${shortRemote}: löschen`
-                          : `${shortRemote} laden`}
+                          ? t('conflict.deleteRemote', { remote: shortRemote })
+                          : t('conflict.loadRemote', { remote: shortRemote })}
                       </span>
                     </button>
 
@@ -152,7 +158,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
                       }`}
                     >
                       <Copy className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Beide behalten</span>
+                      <span className="truncate">{t('conflict.keepBoth')}</span>
                     </button>
                   </div>
                 </div>
@@ -173,7 +179,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
               disabled={isApplying}
               className="h-9 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
             >
-              Später
+              {t('common.later')}
             </button>
             <button
               type="submit"
@@ -181,7 +187,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
               className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5"
             >
               {isApplying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Konflikte lösen</span>
+              <span>{t('conflict.resolveButton')}</span>
             </button>
           </div>
         </form>

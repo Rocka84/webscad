@@ -1,5 +1,6 @@
 import { sha1Hex } from './gitUtils';
 import { isFontFile } from './fontUtils';
+import { formatWorkerMessage, getWorkerLocale } from '../i18n/workerTranslations';
 
 export type RemoteUrlResolveMode = 'compile' | 'extract-params';
 
@@ -747,7 +748,7 @@ function buildVfsAssetPath(
 
   if (!looksLikeSvg && (isHtmlMime || looksLikeHtml)) {
     throw new Error(
-      `ERROR: URL lieferte eine HTML-Webseite statt einer Datei (${rawUrl}). Bitte einen Direkt-Link zur Rohdatei verwenden.`
+      formatWorkerMessage(getWorkerLocale(), 'remoteHtmlError', { url: rawUrl })
     );
   }
 
@@ -835,13 +836,17 @@ export class RemoteUrlResolver {
           });
         } catch (err: any) {
           clearTimeout(timer);
+          const locale = getWorkerLocale();
           if (err?.name === 'AbortError') {
             throw new Error(
-              `ERROR: Zeitüberschreitung beim Laden der URL (${REMOTE_FETCH_TIMEOUT_MS / 1000}s): ${rawUrl}`
+              formatWorkerMessage(locale, 'remoteTimeoutError', {
+                seconds: REMOTE_FETCH_TIMEOUT_MS / 1000,
+                url: rawUrl
+              })
             );
           }
           throw new Error(
-            `ERROR: URL konnte nicht geladen werden: ${rawUrl} — Mögliche Ursache: Der Server erlaubt keinen direkten Browser-Zugriff (CORS) oder ist nicht erreichbar. Tipp: Datei herunterladen und lokal ins Projekt hinzufügen.`
+            formatWorkerMessage(locale, 'remoteCorsOrNetworkError', { url: rawUrl })
           );
         } finally {
           clearTimeout(timer);
@@ -849,14 +854,17 @@ export class RemoteUrlResolver {
 
         if (!res.ok) {
           throw new Error(
-            `ERROR: URL konnte nicht geladen werden (HTTP ${res.status}): ${rawUrl}`
+            formatWorkerMessage(getWorkerLocale(), 'remoteHttpError', {
+              status: res.status,
+              url: rawUrl
+            })
           );
         }
 
         const buf = await res.arrayBuffer();
         if (buf.byteLength > MAX_REMOTE_FILE_BYTES) {
           throw new Error(
-            `ERROR: URL-Datei überschreitet das Limit von 25 MB (${rawUrl}).`
+            formatWorkerMessage(getWorkerLocale(), 'remoteTooLargeError', { url: rawUrl })
           );
         }
 
@@ -997,7 +1005,9 @@ export class RemoteUrlResolver {
         if (!visitedNormUrls.has(norm)) {
           if (visitedNormUrls.size >= MAX_REMOTE_URLS_PER_COMPILE) {
             throw new Error(
-              `ERROR: Maximal ${MAX_REMOTE_URLS_PER_COMPILE} externe URL-Dateien pro Render erlaubt.`
+              formatWorkerMessage(getWorkerLocale(), 'remoteMaxUrlsError', {
+                max: MAX_REMOTE_URLS_PER_COMPILE
+              })
             );
           }
           visitedNormUrls.add(norm);

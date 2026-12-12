@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { ProjectFileContent } from './projectUtils';
 import { normalizeRelativePath, sanitizeDownloadName } from './fileTreeUtils';
+import { t } from '../i18n';
 
 /**
  * Triggers a browser file download for a Blob.
@@ -64,7 +65,9 @@ export async function exportProjectAsZip(
  * Downloads a single project file (text or binary) to the user's device.
  */
 export function exportSingleFile(relPath: string, content: ProjectFileContent): void {
-  const filename = sanitizeDownloadName(relPath.split('/').pop() || relPath || 'datei');
+  const filename = sanitizeDownloadName(
+    relPath.split('/').pop() || relPath || t('common.fileFallbackName')
+  );
   const blob =
     content instanceof Uint8Array
       ? new Blob([new Uint8Array(content)], { type: 'application/octet-stream' })

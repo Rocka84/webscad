@@ -4,6 +4,7 @@ import { openscadService } from '../services/openscad';
 import { ProjectFileContent } from '../services/projectUtils';
 import { downloadBlob } from '../services/projectExport';
 import { Viewport3DHandle } from '../components/Viewport3D';
+import { t as translate } from '../i18n';
 import {
   AnimationLoopMode,
   CachedAnimationFrame,
@@ -666,7 +667,7 @@ export function useAnimationPlayer(options: UseAnimationPlayerOptions) {
 
         const pngBlob = await viewportRef.current?.capturePngBlob();
         if (!pngBlob) {
-          throw new Error('3D-Viewport konnte nicht als PNG aufgenommen werden.');
+          throw new Error(translate('animation.captureError'));
         }
 
         const fileName = `frame_${String(i).padStart(4, '0')}.png`;
@@ -677,7 +678,7 @@ export function useAnimationPlayer(options: UseAnimationPlayerOptions) {
       if (exportCancelledRef.current || unmountedRef.current) return;
       const zipBlob = await zip.generateAsync({ type: 'blob' });
       downloadBlob(zipBlob, `${activeFileBaseNameRef.current}_animation_${totalSteps}f.zip`);
-      onToastRef.current(`Animations-Sequenz exportiert (${totalSteps} PNG-Frames)`);
+      onToastRef.current(translate('animation.exportToast', { totalSteps }));
     } catch (err: unknown) {
       if (!exportCancelledRef.current) {
         const errMsg = err instanceof Error ? err.message : String(err);

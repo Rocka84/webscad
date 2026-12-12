@@ -37,6 +37,7 @@ import { cpp } from '@codemirror/lang-cpp';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { MobileKeyboardToolbar } from './MobileKeyboardToolbar';
 import { EditorSearchBar } from './EditorSearchBar';
+import { useI18n } from '../i18n/useI18n';
 import { ProjectFileContent } from '../services/projectUtils';
 import {
   OpenScadWorkspaceContext,
@@ -98,6 +99,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   projectFiles,
   installedLibraries
 }) => {
+  const { locale } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -105,9 +107,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const workspaceContextRef = useRef<OpenScadWorkspaceContext>({
     activeFilePath,
     projectFiles,
-    installedLibraries
+    installedLibraries,
+    locale
   });
-  workspaceContextRef.current = { activeFilePath, projectFiles, installedLibraries };
+  workspaceContextRef.current = { activeFilePath, projectFiles, installedLibraries, locale };
   const isExternalSyncRef = useRef(false);
   const hasBomRef = useRef(code.startsWith('\uFEFF'));
   const hasCrlfRef = useRef(code.includes('\r\n'));

@@ -19,6 +19,7 @@ import {
   ChevronsUpDown
 } from 'lucide-react';
 import { OpenScadParamSchema } from '../services/openscad';
+import { useI18n } from '../i18n/useI18n';
 
 export interface OpenScadPresetJson {
   fileFormatVersion: string;
@@ -32,6 +33,9 @@ interface CustomizerProps {
   isWasmReady?: boolean;
   projectName: string;
   companionJsonPath?: string;
+  autoRender: boolean;
+  onAutoRenderChange: (enabled: boolean) => void;
+  hasUnrenderedChanges?: boolean;
   onRender: (overrideParamValues?: Record<string, string>) => void;
   onExportSTL?: () => void;
   parameterSets: Record<string, Record<string, string>>;
@@ -39,10 +43,48 @@ interface CustomizerProps {
   activeProfile: string;
   onActiveProfileChange: (profileName: string) => void;
   activeParamValues: Record<string, string>;
-  onActiveParamValuesChange: (values: Record<string, string>, triggerRender?: boolean) => void;
+  onActiveParamValuesChange: (values: Record<string, string>, trigger?: CustomizerChangeTrigger) => void;
 }
 
 export const DESIGN_DEFAULTS_ID = '__design_defaults__';
+const DEFAULT_GROUP_KEY = '__parameters__';
+
+export type CustomizerChangeTrigger = 'immediate' | 'slider' | 'input' | 'none';
+
+export const CUSTOMIZER_AUTO_RENDER_STORAGE_KEY = 'webscad_customizer_auto_render';
+
+export const CUSTOMIZER_DEBOUNCE_MS: Record<Exclude<CustomizerChangeTrigger, 'none'>, number> = {
+  immediate: 0,
+  slider: 250,
+  input: 450
+};
+
+export function readCustomizerAutoRenderPreference(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  try {
+    const targetStorage =
+      storage !== undefined
+        ? storage
+        : typeof localStorage !== 'undefined'
+        ? localStorage
+        : null;
+    if (!targetStorage) return true;
+    const raw = targetStorage.getItem(CUSTOMIZER_AUTO_RENDER_STORAGE_KEY);
+    return raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Formats an OpenSCAD variable identifier for Customizer display by replacing `_` with spaces
+ * (matching OpenSCAD Desktop Customizer behavior) while keeping the raw identifier for presets.
+ */
+export function formatParamDisplayName(name: string): string {
+  const formatted = name.replace(/_/g, ' ').trim();
+  return formatted || name;
+}
 
 /**
  * Serializes a JS value into OpenSCAD parameterSet JSON string format
@@ -134,6 +176,9 @@ export const Customizer: React.FC<CustomizerProps> = ({
   isWasmReady = true,
   projectName,
   companionJsonPath,
+  autoRender,
+  onAutoRenderChange,
+  hasUnrenderedChanges = false,
   onRender,
   onExportSTL,
   parameterSets,
@@ -143,12 +188,12 @@ export const Customizer: React.FC<CustomizerProps> = ({
   activeParamValues,
   onActiveParamValuesChange
 }) => {
+  const { t, tPlural } = useI18n();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [newProfileName, setNewProfileName] = useState('');
   const [isCreatingProfile, setIsCreatingProfile] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [hasUnrenderedChanges, setHasUnrenderedChanges] = useState(false);
 
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
@@ -163,7 +208,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
     const seen = new Set<string>();
     const list: string[] = [];
     for (const p of visibleParams) {
-      const g = p.group || 'Parameters';
+      const g = p.group || DEFAULT_GROUP_KEY;
       if (!seen.has(g)) {
         seen.add(g);
         list.push(g);
@@ -174,7 +219,6 @@ export const Customizer: React.FC<CustomizerProps> = ({
 
   // Reset collapsed groups whenever parameter schema changes for a file
   useEffect(() => {
-    setHasUnrenderedChanges(false);
     setSearchQuery('');
     if (groups.length > 4) {
       const initialCollapsed: Record<string, boolean> = {};
@@ -192,12 +236,16 @@ export const Customizer: React.FC<CustomizerProps> = ({
     const q = searchQuery.trim().toLowerCase();
     const grouped: Record<string, OpenScadParamSchema[]> = {};
     for (const p of visibleParams) {
-      const g = p.group || 'Parameters';
+      const g = p.group || DEFAULT_GROUP_KEY;
+      const groupDisplay = g === DEFAULT_GROUP_KEY ? t('customizer.defaultGroup') : g;
+      const displayName = formatParamDisplayName(p.name);
       if (
         q &&
         !p.name.toLowerCase().includes(q) &&
+        !displayName.toLowerCase().includes(q) &&
         !(p.caption || '').toLowerCase().includes(q) &&
-        !g.toLowerCase().includes(q)
+        !g.toLowerCase().includes(q) &&
+        !groupDisplay.toLowerCase().includes(q)
       ) {
         continue;
       }
@@ -205,7 +253,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
       grouped[g].push(p);
     }
     return grouped;
-  }, [visibleParams, searchQuery]);
+  }, [visibleParams, searchQuery, t]);
 
   // Determine whether current activeParamValues differs from the selected profile
   const isProfileModified = useMemo(() => {
@@ -227,14 +275,17 @@ export const Customizer: React.FC<CustomizerProps> = ({
   }, [activeProfile, parameterSets, visibleParams, activeParamValues]);
 
   // Handle single param edit from UI (non-destructive: never edits .scad source!)
-  const handleParamChange = (param: OpenScadParamSchema, newVal: number | string | boolean | number[]) => {
+  const handleParamChange = (
+    param: OpenScadParamSchema,
+    newVal: number | string | boolean | number[],
+    trigger: CustomizerChangeTrigger = 'input'
+  ) => {
     const serialized = serializeParamValue(param, newVal);
     const nextValues = {
       ...activeParamValues,
       [param.name]: serialized
     };
-    setHasUnrenderedChanges(true);
-    onActiveParamValuesChange(nextValues, false);
+    onActiveParamValuesChange(nextValues, trigger);
   };
 
   // Reset single param back to Design Default
@@ -245,19 +296,17 @@ export const Customizer: React.FC<CustomizerProps> = ({
     } else {
       nextValues[param.name] = serializeParamValue(param, param.initial);
     }
-    setHasUnrenderedChanges(true);
-    onActiveParamValuesChange(nextValues, false);
+    onActiveParamValuesChange(nextValues, 'immediate');
   };
 
   // Switch Profile
   const handleSelectProfile = (profileName: string) => {
     onActiveProfileChange(profileName);
-    setHasUnrenderedChanges(false);
 
     if (profileName === DESIGN_DEFAULTS_ID) {
-      onActiveParamValuesChange({}, true);
+      onActiveParamValuesChange({}, 'immediate');
     } else if (parameterSets[profileName]) {
-      onActiveParamValuesChange({ ...parameterSets[profileName] }, true);
+      onActiveParamValuesChange({ ...parameterSets[profileName] }, 'immediate');
     }
   };
 
@@ -293,7 +342,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
     };
     onParameterSetsChange(updated);
     onActiveProfileChange(name);
-    onActiveParamValuesChange(snapshot, false);
+    onActiveParamValuesChange(snapshot, 'none');
     setNewProfileName('');
     setIsCreatingProfile(false);
   };
@@ -301,7 +350,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
   // Delete profile
   const handleDeleteProfile = () => {
     if (activeProfile === DESIGN_DEFAULTS_ID) return;
-    if (confirm(`Profil "${activeProfile}" wirklich löschen?`)) {
+    if (confirm(t('customizer.deleteProfileConfirm', { name: activeProfile }))) {
       const next = { ...parameterSets };
       delete next[activeProfile];
       onParameterSetsChange(next);
@@ -344,14 +393,13 @@ export const Customizer: React.FC<CustomizerProps> = ({
           const firstKey = Object.keys(parsed.parameterSets)[0];
           if (firstKey) {
             onActiveProfileChange(firstKey);
-            setHasUnrenderedChanges(false);
-            onActiveParamValuesChange({ ...merged[firstKey] }, true);
+            onActiveParamValuesChange({ ...merged[firstKey] }, 'immediate');
           }
         } else {
-          alert('Ungültiges OpenSCAD Customizer JSON Format.');
+          alert(t('customizer.invalidJsonError'));
         }
       } catch (err: any) {
-        alert('Fehler beim Lesen der JSON-Datei: ' + err.message);
+        alert(t('customizer.jsonReadError', { error: err.message }));
       }
     };
     reader.readAsText(file);
@@ -400,10 +448,10 @@ export const Customizer: React.FC<CustomizerProps> = ({
       />
 
       {/* Customizer Header */}
-      <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 gap-2">
+      <div className="flex flex-wrap items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Sliders className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="text-amber-400 font-semibold text-sm truncate">Customizer</span>
+          <span className="text-amber-400 font-semibold text-sm truncate">{t('customizer.title')}</span>
           {visibleParams.length > 0 && (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700/70 shrink-0">
               {visibleParams.length}
@@ -411,20 +459,45 @@ export const Customizer: React.FC<CustomizerProps> = ({
           )}
           {modifiedCount > 0 && (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0">
-              {modifiedCount} aktiv
+              {t('customizer.modifiedCount', { count: modifiedCount })}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoRender}
+            onClick={() => onAutoRenderChange(!autoRender)}
+            title={
+              autoRender
+                ? t('customizer.autoRenderOnTitle')
+                : t('customizer.autoRenderOffTitle')
+            }
+            className={`px-2.5 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-medium shrink-0 border ${
+              autoRender
+                ? 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border-cyan-500/40'
+                : 'bg-slate-800/90 hover:bg-slate-800 text-slate-400 border-slate-700'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`w-6 h-3.5 rounded-full p-0.5 transition-colors flex items-center ${
+                autoRender ? 'bg-cyan-400 justify-end' : 'bg-slate-600 justify-start'
+              }`}
+            >
+              <span className="w-2.5 h-2.5 rounded-full bg-slate-950 shadow-sm block" />
+            </span>
+            <span>{t('customizer.autoRender')}</span>
+          </button>
           {onExportSTL && (
             <button
               type="button"
               onClick={() => {
-                setHasUnrenderedChanges(false);
                 onExportSTL();
               }}
               disabled={isRendering || !isWasmReady}
-              title="Angepasstes Modell als STL exportieren (F7)"
+              title={t('customizer.exportStlTitle')}
               className={`px-2.5 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-bold shrink-0 ${
                 isRendering || !isWasmReady
                   ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -436,22 +509,25 @@ export const Customizer: React.FC<CustomizerProps> = ({
               ) : (
                 <Download className="w-3.5 h-3.5" />
               )}
-              <span>STL</span>
+              <span>{t('customizer.stl')}</span>
             </button>
           )}
           <button
+            type="button"
+            disabled={!isWasmReady}
             onClick={() => {
-              setHasUnrenderedChanges(false);
               onRender(activeParamValues);
             }}
-            className={`px-3 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-semibold shrink-0 ${
-              hasUnrenderedChanges
+            className={`px-3 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-semibold shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+              !autoRender && hasUnrenderedChanges
                 ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
                 : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40'
             }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingParams ? 'animate-spin' : ''}`} />
-            <span>Neu Rendern</span>
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isRendering || isLoadingParams ? 'animate-spin' : ''}`}
+            />
+            <span>{t('customizer.reRender')}</span>
           </button>
         </div>
       </div>
@@ -461,13 +537,13 @@ export const Customizer: React.FC<CustomizerProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-slate-300 font-medium text-xs min-w-0">
             <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>Profile</span>
+            <span>{t('customizer.profiles')}</span>
             <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-400">
               {profileKeys.length}
             </span>
             {companionJsonPath && (
               <span
-                title={`Geladen aus: ${companionJsonPath}`}
+                title={t('customizer.loadedFromTitle', { path: companionJsonPath })}
                 className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20 truncate max-w-[190px]"
               >
                 <FileJson className="w-3 h-3 shrink-0" />
@@ -479,14 +555,14 @@ export const Customizer: React.FC<CustomizerProps> = ({
           <div className="flex items-center gap-1 shrink-0">
             <button
               onClick={() => jsonInputRef.current?.click()}
-              title="JSON-Profile importieren"
+              title={t('customizer.importJsonTitle')}
               className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
             >
               <Upload className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={handleExportJson}
-              title="Profile als JSON exportieren (OpenSCAD kompatibel)"
+              title={t('customizer.exportJsonTitle')}
               className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
             >
               <Download className="w-3.5 h-3.5" />
@@ -501,7 +577,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
             onChange={(e) => handleSelectProfile(e.target.value)}
             className="flex-1 min-w-0 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-xl px-2.5 py-2 focus:outline-none focus:border-amber-500 font-medium truncate"
           >
-            <option value={DESIGN_DEFAULTS_ID}>Design Defaults</option>
+            <option value={DESIGN_DEFAULTS_ID}>{t('customizer.designDefaults')}</option>
             {profileKeys.map((name) => (
               <option key={name} value={name}>
                 {name}
@@ -512,7 +588,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
           {/* New Profile Button */}
           <button
             onClick={() => setIsCreatingProfile(true)}
-            title="Neues Profil aus aktuellen Werten erstellen"
+            title={t('customizer.newProfileTitle')}
             className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-400 rounded-xl active:scale-95 transition-transform shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -522,7 +598,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
           {activeProfile !== DESIGN_DEFAULTS_ID && (
             <button
               onClick={handleSaveProfile}
-              title="Aktuelle Werte im Profil speichern"
+              title={t('customizer.saveProfileTitle')}
               className={`rounded-xl transition-all active:scale-95 shrink-0 flex items-center gap-1 ${
                 justSaved
                   ? 'px-2.5 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs font-semibold'
@@ -534,12 +610,12 @@ export const Customizer: React.FC<CustomizerProps> = ({
               {justSaved ? (
                 <>
                   <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>Gespeichert</span>
+                  <span>{t('common.saved')}</span>
                 </>
               ) : isProfileModified ? (
                 <>
                   <Save className="w-3.5 h-3.5 shrink-0" />
-                  <span>Speichern</span>
+                  <span>{t('common.save')}</span>
                 </>
               ) : (
                 <Save className="w-4 h-4" />
@@ -551,7 +627,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
           {activeProfile !== DESIGN_DEFAULTS_ID && (
             <button
               onClick={handleDeleteProfile}
-              title="Profil löschen"
+              title={t('customizer.deleteProfileTitle')}
               className="p-2 bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 rounded-xl active:scale-95 transition-transform shrink-0"
             >
               <Trash2 className="w-4 h-4" />
@@ -564,7 +640,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
           <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/80">
             <input
               type="text"
-              placeholder="Profilname (z. B. Groß, Klein, V2)..."
+              placeholder={t('customizer.newProfilePlaceholder')}
               value={newProfileName}
               onChange={(e) => setNewProfileName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleCreateProfile()}
@@ -576,7 +652,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
               disabled={!newProfileName.trim()}
               className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 text-slate-950 font-bold rounded-xl text-xs transition-colors shrink-0"
             >
-              Speichern
+              {t('common.save')}
             </button>
             <button
               onClick={() => {
@@ -585,7 +661,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
               }}
               className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-xl text-xs shrink-0"
             >
-              Abbrechen
+              {t('common.cancel')}
             </button>
           </div>
         )}
@@ -598,7 +674,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              placeholder="Parameter suchen..."
+              placeholder={t('customizer.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full bg-slate-950/80 text-xs text-slate-100 pl-8 pr-7 py-2 rounded-xl border border-slate-800 focus:outline-none focus:border-amber-500"
@@ -616,12 +692,12 @@ export const Customizer: React.FC<CustomizerProps> = ({
             <button
               type="button"
               onClick={toggleAllGroups}
-              title={allCollapsed ? 'Alle Gruppen aufklappen' : 'Alle Gruppen zuklappen'}
+              title={allCollapsed ? t('customizer.expandAllTitle') : t('customizer.collapseAllTitle')}
               className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs flex items-center gap-1 shrink-0 transition-colors"
             >
               <ChevronsUpDown className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">
-                {allCollapsed ? 'Alle öffnen' : 'Alle schließen'}
+                {allCollapsed ? t('customizer.expandAll') : t('customizer.collapseAll')}
               </span>
             </button>
           )}
@@ -632,27 +708,32 @@ export const Customizer: React.FC<CustomizerProps> = ({
       {isLoadingParams && visibleParams.length === 0 ? (
         <div className="text-center py-12 text-slate-400 text-xs flex flex-col items-center gap-3">
           <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
-          <span>Lese OpenSCAD Customizer-Parameter ein...</span>
+          <span>{t('customizer.loadingParams')}</span>
         </div>
       ) : visibleParams.length === 0 ? (
         <div className="text-center py-12 text-slate-400 text-xs flex flex-col items-center gap-3">
           <Sliders className="w-8 h-8 text-slate-600" />
-          <p>Keine anpassbaren Parameter gefunden.</p>
+          <p>{t('customizer.noParamsTitle')}</p>
           <p className="max-w-xs text-slate-500">
-            Füge Variablen wie <code className="text-amber-400">length = 40; // [10:100]</code> oder{' '}
-            <code className="text-amber-400">part = "box"; // [box, lid]</code> hinzu.
+            {t('customizer.noParamsHintBefore')}{' '}
+            <code className="text-amber-400">length = 40; // [10:100]</code>{' '}
+            {t('customizer.noParamsHintOr')}{' '}
+            <code className="text-amber-400">part = "box"; // [box, lid]</code>
+            {t('customizer.noParamsHintAfter')}
           </p>
         </div>
       ) : Object.keys(filteredGroupedParams).length === 0 ? (
         <div className="text-center py-10 text-slate-500 text-xs flex flex-col items-center gap-2">
           <Search className="w-6 h-6 opacity-40" />
-          <span>Keine Parameter passend zu „{searchQuery}“ gefunden.</span>
+          <span>{t('customizer.noSearchMatches', { query: searchQuery })}</span>
         </div>
       ) : (
         <div className="flex flex-col gap-3 pb-4">
           {Object.entries(filteredGroupedParams).map(([groupName, groupParamList]) => {
             // Auto-expand when actively searching
             const isCollapsed = searchQuery.trim() ? false : Boolean(collapsedGroups[groupName]);
+            const displayGroupName =
+              groupName === DEFAULT_GROUP_KEY ? t('customizer.defaultGroup') : groupName;
 
             return (
               <div
@@ -666,11 +747,16 @@ export const Customizer: React.FC<CustomizerProps> = ({
                   className="w-full px-3.5 py-2.5 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between text-left hover:bg-slate-800/50 transition-colors"
                 >
                   <span className="font-semibold text-xs text-slate-300 font-mono tracking-wide truncate pr-2">
-                    {groupName}
+                    {displayGroupName}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[10px] text-slate-500 font-mono">
-                      {groupParamList.length} Parameter
+                      {tPlural(
+                        groupParamList.length,
+                        'customizer.paramCountOne',
+                        'customizer.paramCountOther',
+                        { count: groupParamList.length }
+                      )}
                     </span>
                     {isCollapsed ? (
                       <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
@@ -712,14 +798,17 @@ export const Customizer: React.FC<CustomizerProps> = ({
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-mono text-xs font-medium text-slate-200 break-all">
-                                  {param.name}
+                                <span
+                                  title={param.name}
+                                  className="text-xs font-medium text-slate-200 break-words"
+                                >
+                                  {formatParamDisplayName(param.name)}
                                 </span>
                                 {isModified && (
                                   <button
                                     type="button"
                                     onClick={() => handleResetParam(param)}
-                                    title={`Auf Standard zurücksetzen (${serializedDefault})`}
+                                    title={t('customizer.resetParamTitle', { value: serializedDefault })}
                                     className="p-0.5 text-cyan-400 hover:text-amber-300 rounded transition-colors"
                                   >
                                     <RotateCcw className="w-3 h-3" />
@@ -745,9 +834,13 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                 const valStr = e.target.value;
                                 if (param.type === 'number') {
                                   const num = Number(valStr);
-                                  handleParamChange(param, Number.isNaN(num) ? valStr : num);
+                                  handleParamChange(
+                                    param,
+                                    Number.isNaN(num) ? valStr : num,
+                                    'immediate'
+                                  );
                                 } else {
-                                  handleParamChange(param, valStr);
+                                  handleParamChange(param, valStr, 'immediate');
                                 }
                               }}
                               className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
@@ -771,11 +864,13 @@ export const Customizer: React.FC<CustomizerProps> = ({
                               <input
                                 type="checkbox"
                                 checked={Boolean(effectiveVal)}
-                                onChange={(e) => handleParamChange(param, e.target.checked)}
+                                onChange={(e) =>
+                                  handleParamChange(param, e.target.checked, 'immediate')
+                                }
                                 className="w-4 h-4 accent-amber-500 rounded bg-slate-800 border-slate-700"
                               />
                               <span className="text-xs text-slate-400">
-                                {effectiveVal ? 'Aktiviert (true)' : 'Deaktiviert (false)'}
+                                {effectiveVal ? t('customizer.boolEnabled') : t('customizer.boolDisabled')}
                               </span>
                             </label>
                           )}
@@ -807,7 +902,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                       if (!Number.isNaN(parsed)) {
                                         const nextVec = [...effectiveVal];
                                         nextVec[idx] = parsed;
-                                        handleParamChange(param, nextVec);
+                                        handleParamChange(param, nextVec, 'input');
                                       }
                                     }}
                                     className="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-amber-500 font-mono"
@@ -829,7 +924,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                 onChange={(e) => {
                                   const parsed = parseFloat(e.target.value);
                                   if (!Number.isNaN(parsed)) {
-                                    handleParamChange(param, parsed);
+                                    handleParamChange(param, parsed, 'slider');
                                   }
                                 }}
                                 className="flex-1 accent-amber-500 h-2 bg-slate-700 rounded-lg cursor-pointer"
@@ -843,7 +938,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                 onChange={(e) => {
                                   const parsed = parseFloat(e.target.value);
                                   if (!Number.isNaN(parsed)) {
-                                    handleParamChange(param, parsed);
+                                    handleParamChange(param, parsed, 'input');
                                   }
                                 }}
                                 className="w-20 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none focus:border-amber-500 font-mono shrink-0"
@@ -862,7 +957,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
                               onChange={(e) => {
                                 const parsed = parseFloat(e.target.value);
                                 if (!Number.isNaN(parsed)) {
-                                  handleParamChange(param, parsed);
+                                  handleParamChange(param, parsed, 'input');
                                 }
                               }}
                               className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
@@ -875,7 +970,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
                               type="text"
                               maxLength={param.maxLength}
                               value={String(effectiveVal)}
-                              onChange={(e) => handleParamChange(param, e.target.value)}
+                              onChange={(e) => handleParamChange(param, e.target.value, 'input')}
                               className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
                             />
                           )}

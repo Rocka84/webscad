@@ -26,6 +26,7 @@ import {
 } from './projectUtils';
 import { normalizeRelativePath } from './fileTreeUtils';
 import { exportProjectAsZip } from './projectExport';
+import { getDefaultBlankScad, t } from '../i18n';
 
 export type ProjectListItem = ProjectMeta & {
   isRemoteOnly?: boolean;
@@ -70,9 +71,6 @@ export interface TransferProgressCallback {
   (done: number, total: number, currentFile?: string): void;
 }
 
-const DEFAULT_BLANK_SCAD =
-  '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
-
 function sanitizeFileMap(
   files: Record<string, ProjectFileContent>
 ): Record<string, ProjectFileContent> {
@@ -82,7 +80,7 @@ function sanitizeFileMap(
     if (clean) cleaned[clean] = content;
   }
   if (Object.keys(cleaned).length === 0) {
-    cleaned['main.scad'] = DEFAULT_BLANK_SCAD;
+    cleaned['main.scad'] = getDefaultBlankScad();
   }
   return cleaned;
 }
@@ -98,7 +96,7 @@ function getBaseName(relPath: string): string {
 }
 
 function pickUniqueFolderName(desired: string, existingNames: Set<string>): string {
-  const cleanDesired = desired.trim() || 'WebSCAD_Projekt';
+  const cleanDesired = desired.trim() || t('repo.defaultFolder');
   const lowerExisting = new Set(Array.from(existingNames).map((n) => n.toLowerCase()));
   if (!lowerExisting.has(cleanDesired.toLowerCase())) {
     return cleanDesired;
@@ -166,7 +164,7 @@ export class ProjectRepository {
 
       const uploaded = await this.drive.uploadFile(parentId, fileName, content);
       if (!uploaded.fileId) {
-        throw new Error(`Upload für "${relPath}" lieferte keine Google-Drive-Datei-ID.`);
+        throw new Error(t('repo.uploadMissingId', { path: relPath }));
       }
       driveFileMap[relPath] = uploaded;
       done++;
@@ -174,7 +172,7 @@ export class ProjectRepository {
     });
 
     if (Object.keys(driveFileMap).length !== entries.length) {
-      throw new Error('Nicht alle Dateien konnten auf Google Drive verifiziert werden.');
+      throw new Error(t('repo.verifyIncomplete'));
     }
 
     return { driveFileMap, driveSubfolderMap };
@@ -249,7 +247,7 @@ export class ProjectRepository {
   public async createProject(
     options: CreateProjectOptions
   ): Promise<{ meta: ProjectMeta; files: Record<string, ProjectFileContent> }> {
-    const cleanName = options.name.trim() || 'NeuesProjekt';
+    const cleanName = options.name.trim() || t('repo.defaultNewProject');
     const cleanedFiles = sanitizeFileMap(options.files);
     const activePath =
       options.activeFilePath && cleanedFiles[options.activeFilePath] !== undefined
@@ -276,11 +274,11 @@ export class ProjectRepository {
     }
 
     if (!this.drive.isSignedIn()) {
-      throw new DriveAuthError('Bitte zuerst bei Google Drive anmelden.');
+      throw new DriveAuthError(t('repo.signInDriveFirst'));
     }
     const cfg = this.drive.getConfig();
     if (!cfg.rootFolderId) {
-      throw new Error('Bitte zuerst einen Google-Drive-Basisordner in den Einstellungen auswählen.');
+      throw new Error(t('repo.selectRootFirst'));
     }
 
     const existingFolders = await this.drive.listProjectFolders(cfg.rootFolderId);
@@ -367,7 +365,7 @@ export class ProjectRepository {
     }
 
     if (!this.drive.isSignedIn()) {
-      throw new DriveAuthError('Bitte zuerst bei Google Drive anmelden, um dieses Projekt zu laden.');
+      throw new DriveAuthError(t('repo.signInDriveToLoad'));
     }
 
     const tree = await this.drive.listFolderTreeRecursive(driveFolderId);
@@ -395,7 +393,7 @@ export class ProjectRepository {
     const activeFilePath = pickDefaultScadPath(files);
     const meta = normalizeProjectMeta({
       id: matchedLocal?.id || id,
-      name: remoteCandidate?.name || 'Drive-Projekt',
+      name: remoteCandidate?.name || t('repo.defaultDriveProject'),
       kind: 'folder',
       storageType: 'gdrive',
       fileCount: Object.keys(files).length,
@@ -503,7 +501,7 @@ export class ProjectRepository {
   public async renameProject(projectId: string, newName: string): Promise<ProjectMeta | null> {
     const cleanName = newName.trim();
     if (!cleanName) {
-      throw new Error('Projektname darf nicht leer sein.');
+      throw new Error(t('repo.emptyProjectName'));
     }
 
     const meta = await this.storage.getMeta(projectId);
@@ -511,7 +509,7 @@ export class ProjectRepository {
       const remote = this.remoteOnlyCache.get(projectId);
       if (remote?.driveFolderId) {
         if (!this.drive.isSignedIn()) {
-          throw new DriveAuthError('Zum Umbenennen eines Google-Drive-Projekts bitte zuerst anmelden.');
+          throw new DriveAuthError(t('repo.signInToRenameDrive'));
         }
         await this.drive.renameItem(remote.driveFolderId, cleanName);
         const updated = { ...remote, name: cleanName, updatedAt: Date.now() };
@@ -523,7 +521,7 @@ export class ProjectRepository {
 
     if (meta.storageType === 'gdrive' && meta.driveFolderId) {
       if (!this.drive.isSignedIn()) {
-        throw new DriveAuthError('Zum Umbenennen eines Google-Drive-Projekts bitte zuerst anmelden.');
+        throw new DriveAuthError(t('repo.signInToRenameDrive'));
       }
       await this.drive.renameItem(meta.driveFolderId, cleanName);
     }
@@ -542,7 +540,7 @@ export class ProjectRepository {
   ): Promise<{ meta: ProjectMeta; files: Record<string, ProjectFileContent> }> {
     const loaded = await this.openProject(itemOrId, onProgress);
     if (!loaded) {
-      throw new Error('Quellprojekt konnte nicht geladen werden.');
+      throw new Error(t('repo.sourceLoadFailed'));
     }
     const resolvedStorage: ProjectStorageType =
       targetStorage ??
@@ -575,7 +573,7 @@ export class ProjectRepository {
 
     if (meta?.storageType === 'gdrive' && meta.driveFolderId && options?.deleteRemote !== false) {
       if (!this.drive.isSignedIn()) {
-        throw new DriveAuthError('Zum Löschen eines Google-Drive-Projekts bitte zuerst anmelden.');
+        throw new DriveAuthError(t('repo.signInToDeleteDrive'));
       }
       await this.drive.trashItem(meta.driveFolderId);
     }
@@ -607,7 +605,7 @@ export class ProjectRepository {
   ): Promise<SyncResult> {
     const loaded = await this.storage.getProject(projectId);
     if (!loaded) {
-      throw new Error('Projekt wurde im lokalen Speicher nicht gefunden.');
+      throw new Error(t('repo.localNotFound'));
     }
     const { meta, files } = loaded;
     if (meta.storageType !== 'gdrive' || !meta.driveFolderId) {
@@ -635,7 +633,7 @@ export class ProjectRepository {
     }
 
     if (!this.drive.isSignedIn()) {
-      throw new DriveAuthError('Nicht bei Google Drive angemeldet.');
+      throw new DriveAuthError(t('repo.notSignedInDrive'));
     }
 
     await this.storage.updateMeta(projectId, { syncStatus: 'syncing', lastSyncError: undefined });
@@ -886,10 +884,10 @@ export class ProjectRepository {
   ): Promise<{ meta: ProjectMeta; files: Record<string, ProjectFileContent> }> {
     const loaded = await this.storage.getProject(projectId);
     if (!loaded || loaded.meta.storageType !== 'gdrive' || !loaded.meta.driveFolderId) {
-      throw new Error('Google-Drive-Projekt nicht gefunden.');
+      throw new Error(t('repo.driveProjectNotFound'));
     }
     if (!this.drive.isSignedIn()) {
-      throw new DriveAuthError('Nicht bei Google Drive angemeldet.');
+      throw new DriveAuthError(t('repo.notSignedInDrive'));
     }
 
     const { meta } = loaded;
@@ -1001,7 +999,7 @@ export class ProjectRepository {
     });
 
     if (!loaded) {
-      throw new Error('Quellprojekt konnte nicht gefunden werden.');
+      throw new Error(t('repo.sourceLoadFailed'));
     }
 
     let { meta, files } = loaded;
@@ -1015,15 +1013,11 @@ export class ProjectRepository {
 
     if (targetStorage === 'gdrive') {
       if (!this.drive.isSignedIn()) {
-        throw new DriveAuthError(
-          'Bitte zuerst bei Google Drive anmelden, um das Projekt hochzuladen.'
-        );
+        throw new DriveAuthError(t('repo.signInToUpload'));
       }
       const cfg = this.drive.getConfig();
       if (!cfg.rootFolderId) {
-        throw new Error(
-          'Bitte zuerst einen Google-Drive-Basisordner in den Drive-Einstellungen festlegen.'
-        );
+        throw new Error(t('repo.selectRootToUpload'));
       }
 
       const existingFolders: DriveFolderItem[] = await this.drive.listProjectFolders(
@@ -1096,9 +1090,7 @@ export class ProjectRepository {
 
     // Target storage === 'browser' (Google Drive / GitHub -> Browser)
     if (!keepCopy && meta.storageType === 'gdrive' && !this.drive.isSignedIn()) {
-      throw new DriveAuthError(
-        'Zum Verschieben aus Google Drive ist eine aktive Anmeldung nötig. Alternativ kannst du eine lokale Kopie im Browser behalten.'
-      );
+      throw new DriveAuthError(t('repo.signInToMoveFromDrive'));
     }
 
     // If project was already cached and clean, refresh latest cloud changes before migrating locally
@@ -1166,7 +1158,7 @@ export class ProjectRepository {
   ): Promise<{ filename: string; fileCount: number; byteSize: number }> {
     const loaded = await this.openProject(itemOrId, onProgress);
     if (!loaded) {
-      throw new Error('Projektdateien konnten für den Export nicht geladen werden.');
+      throw new Error(t('repo.exportLoadFailed'));
     }
     return exportProjectAsZip(loaded.meta.name, loaded.files);
   }

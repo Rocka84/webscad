@@ -192,7 +192,7 @@ export function makeProjectId(name: string): string {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 28) || 'projekt';
+      .slice(0, 28) || 'project';
   return `proj_${slug}_${Date.now().toString(36)}`;
 }
 
@@ -209,6 +209,23 @@ export function findExistingProjectId(
     (p) => p.name.trim().toLowerCase() === cleanName && p.kind === kind
   );
   return match ? match.id : null;
+}
+
+/**
+ * Normalizes a project-relative path (forward slashes, collapsed separators, no traversal).
+ * Returns an empty string if the path contains traversal segments ('.' or '..').
+ */
+export function normalizeRelativePath(raw: string): string {
+  const replaced = raw.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!replaced) return '';
+  const segments = replaced.split('/');
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (!trimmed || trimmed === '.' || trimmed === '..') {
+      return '';
+    }
+  }
+  return segments.map((s) => s.trim()).join('/');
 }
 
 /**

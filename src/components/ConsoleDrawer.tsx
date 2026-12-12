@@ -1,5 +1,7 @@
 import React from 'react';
 import { X, Trash2, Info, AlertTriangle, AlertCircle, RefreshCw } from 'lucide-react';
+import { useI18n } from '../i18n/useI18n';
+import { isRemoteUrlLogLine } from '../i18n/workerTranslations';
 
 interface ConsoleDrawerProps {
   isOpen: boolean;
@@ -22,6 +24,7 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
   hasRemoteUrls = false,
   onReloadRemoteUrls
 }) => {
+  const { t } = useI18n();
   if (!isOpen) return null;
 
   // Split lines and categorize them
@@ -35,7 +38,7 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
       <div className="flex items-center justify-between px-3 py-1.5 bg-slate-900 border-b border-slate-800 select-none">
         <div className="flex items-center gap-2 text-slate-300 font-semibold">
           <Info className="w-3.5 h-3.5 text-amber-400" />
-          <span>OpenSCAD Konsole & Status</span>
+          <span>{t('console.title')}</span>
           {durationMs !== undefined && (
             <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 font-bold">
               {durationMs}ms
@@ -48,7 +51,7 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
             <button
               type="button"
               onClick={onReloadRemoteUrls}
-              title="Externe URL-Dateien neu laden (Cache leeren)"
+              title={t('console.reloadRemoteTitle')}
               className="p-1 hover:bg-slate-800 text-cyan-400 hover:text-cyan-300 rounded"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -56,14 +59,14 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
           )}
           <button
             onClick={onClear}
-            title="Konsole leeren"
+            title={t('console.clearTitle')}
             className="p-1 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onClose}
-            title="Schließen"
+            title={t('console.closeTitle')}
             className="p-1 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded"
           >
             <X className="w-3.5 h-3.5" />
@@ -74,7 +77,7 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
       {/* Categorized Log Lines */}
       <div className="flex-1 overflow-y-auto p-3 space-y-1">
         {allLines.length === 0 ? (
-          <div className="text-slate-500 italic py-2">Keine Konsolenausgaben vorhanden.</div>
+          <div className="text-slate-500 italic py-2">{t('console.empty')}</div>
         ) : (
           allLines.map((line, idx) => {
             const trimmed = line.trim();
@@ -125,7 +128,7 @@ export const ConsoleDrawer: React.FC<ConsoleDrawerProps> = ({
             }
 
             // External URL fetch/cache info
-            if (trimmed.startsWith('URL geladen:') || trimmed.startsWith('URL (Cache):')) {
+            if (isRemoteUrlLogLine(trimmed)) {
               return (
                 <div key={idx} className="text-cyan-300 text-[11px] flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />

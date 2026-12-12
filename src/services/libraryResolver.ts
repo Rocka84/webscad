@@ -1,4 +1,5 @@
 // Dynamic library resolver for OpenSCAD community libraries
+import { TranslationKey, t } from '../i18n';
 
 export interface KnownLibraryMapping {
   matchPrefix: string;
@@ -6,6 +7,7 @@ export interface KnownLibraryMapping {
   githubRepo: string;
   defaultBranch?: string;
   description: string;
+  descriptionKey: TranslationKey;
 }
 
 export const KNOWN_LIBRARIES: KnownLibraryMapping[] = [
@@ -14,35 +16,40 @@ export const KNOWN_LIBRARIES: KnownLibraryMapping[] = [
     githubOwner: 'SebiTimeWaster',
     githubRepo: 'Chamfers-for-OpenSCAD',
     defaultBranch: 'master',
-    description: '45° Abfasungen für saubere 3D-Drucke ohne Stützstrukturen'
+    description: '45° chamfers for clean 3D prints without support structures',
+    descriptionKey: 'libs.desc.Chamfers-for-OpenSCAD'
   },
   {
     matchPrefix: 'BOSL2',
     githubOwner: 'BelfrySCAD',
     githubRepo: 'BOSL2',
     defaultBranch: 'master',
-    description: 'Belfry OpenSCAD Library v2 (Leistungsstarke Standard-Bibliothek)'
+    description: 'Belfry OpenSCAD Library v2 (Powerful standard library)',
+    descriptionKey: 'libs.desc.BOSL2'
   },
   {
     matchPrefix: 'MCAD',
     githubOwner: 'openscad',
     githubRepo: 'MCAD',
     defaultBranch: 'master',
-    description: 'Klassische OpenSCAD Modellbau-Bibliothek'
+    description: 'Classic OpenSCAD mechanical CAD library',
+    descriptionKey: 'libs.desc.MCAD'
   },
   {
     matchPrefix: 'scad-utils',
     githubOwner: 'OskarLinde',
     githubRepo: 'scad-utils',
     defaultBranch: 'master',
-    description: 'Mathematische & Transformations-Hilfen'
+    description: 'Mathematical & transformation utilities',
+    descriptionKey: 'libs.desc.scad-utils'
   },
   {
     matchPrefix: 'round-anything',
     githubOwner: 'Irev-Dev',
     githubRepo: 'Round-Anything',
     defaultBranch: 'master',
-    description: 'Abrundungen & Bézier-Kurven für OpenSCAD'
+    description: 'Fillets & Bézier curves for OpenSCAD',
+    descriptionKey: 'libs.desc.round-anything'
   }
 ];
 
@@ -218,7 +225,10 @@ class LibraryResolver {
     }
     if (!response.ok) {
       throw new Error(
-        `Konnte Bibliothek nicht herunterladen (${response.status}: ${response.statusText})`
+        t('libs.downloadError', {
+          status: response.status,
+          statusText: response.statusText
+        })
       );
     }
     return await response.text();
@@ -254,9 +264,7 @@ class LibraryResolver {
   ): Promise<FetchedLibraryFile[]> {
     const rootResolved = this.getDownloadUrl(includePath);
     if (!rootResolved) {
-      throw new Error(
-        `Kein automatischer Download-Pfad für "${includePath}" gefunden. Bitte manuell im Bibliotheks-Manager hinzufügen.`
-      );
+      throw new Error(t('libs.noAutoDownloadPath', { path: includePath }));
     }
 
     const existing = options?.existingPaths;

@@ -70,14 +70,14 @@ export function formatOpenScadFontSpec(family: string, style?: string): string {
   return `${cleanFamily}:style=${cleanStyle}`;
 }
 
-function fallbackFamilyFromFileName(fileName?: string): string {
+function fallbackFamilyFromFileName(fileName?: string, unknownFontLabel = 'Unknown Font'): string {
   const base = (fileName || '')
     .replace(/\\/g, '/')
     .split('/')
     .pop()
     ?.replace(/\.(ttf|otf|ttc)$/i, '')
     .trim();
-  return base || 'Unbekannte Schrift';
+  return base || unknownFontLabel;
 }
 
 function isSupportedSfntTag(sfntVersion: number): boolean {
@@ -230,8 +230,12 @@ function parseSfntFace(
 /**
  * Parses OpenType/TrueType/TTC `name` tables to extract family & style names used by OpenSCAD.
  */
-export function parseFontMetadata(bytes: Uint8Array, fileName?: string): ParsedFontMetadata {
-  const fallbackFamily = fallbackFamilyFromFileName(fileName);
+export function parseFontMetadata(
+  bytes: Uint8Array,
+  fileName?: string,
+  unknownFontLabel = 'Unknown Font'
+): ParsedFontMetadata {
+  const fallbackFamily = fallbackFamilyFromFileName(fileName, unknownFontLabel);
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 12) {
     return {
       family: fallbackFamily,

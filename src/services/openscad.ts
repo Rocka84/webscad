@@ -1,5 +1,6 @@
 // Service managing OpenSCAD WASM Worker interactions
 import type { RemoteUrlSummary } from './remoteUrlResolver';
+import { SupportedLocale, getCurrentLocale, subscribeLocale } from '../i18n';
 export type { RemoteUrlSummary };
 
 export type RenderMode = 'preview' | 'render';
@@ -65,6 +66,9 @@ class OpenSCADService {
 
   constructor() {
     this.initWorker();
+    subscribeLocale(() => {
+      this.setLocale(getCurrentLocale());
+    });
   }
 
   private initWorker() {
@@ -144,12 +148,22 @@ class OpenSCADService {
         console.error('Worker error:', err);
       };
 
+      this.worker.postMessage({ type: 'set-locale', locale: getCurrentLocale() });
+
       if (Object.keys(this.userFonts).length > 0) {
         this.worker.postMessage({ type: 'set-fonts', fonts: this.userFonts });
       }
     } catch (e) {
       console.error('Failed to create OpenSCAD worker:', e);
     }
+  }
+
+  public setLocale(locale: SupportedLocale): void {
+    if (!this.worker) {
+      this.initWorker();
+      return;
+    }
+    this.worker.postMessage({ type: 'set-locale', locale });
   }
 
   public setFonts(fonts: Record<string, Uint8Array>): void {

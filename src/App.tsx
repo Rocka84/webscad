@@ -2,7 +2,14 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import JSZip from 'jszip';
 import { Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { CodeEditor } from './components/CodeEditor';
-import { Customizer, DESIGN_DEFAULTS_ID } from './components/Customizer';
+import {
+  Customizer,
+  DESIGN_DEFAULTS_ID,
+  CUSTOMIZER_AUTO_RENDER_STORAGE_KEY,
+  CUSTOMIZER_DEBOUNCE_MS,
+  readCustomizerAutoRenderPreference,
+  type CustomizerChangeTrigger
+} from './components/Customizer';
 import { Header } from './components/Header';
 import { ConsoleDrawer } from './components/ConsoleDrawer';
 import { AnimationBar } from './components/AnimationBar';
@@ -17,7 +24,9 @@ import { GitHubRepoModal } from './components/GitHubRepoModal';
 import { GitHubSyncModal } from './components/GitHubSyncModal';
 import { ShareLinkModal } from './components/ShareLinkModal';
 import { GitHubIcon } from './components/GitHubIcon';
-import { TEMPLATES, Template } from './data/templates';
+import { getLocalizedTemplate, Template } from './data/templates';
+import { getDefaultBlankScad, t as translate, tPlural as translatePlural } from './i18n';
+import { useI18n } from './i18n/useI18n';
 import { openscadService, OpenScadParamSchema, RenderMode } from './services/openscad';
 import { useAnimationPlayer } from './hooks/useAnimationPlayer';
 import {
@@ -142,10 +151,8 @@ interface QueuedRender {
   animationTime?: number;
 }
 
-const DEFAULT_BLANK_SCAD =
-  '// Neues OpenSCAD Modell\n$fn = 40;\n\ncube([20, 20, 20], center = true);\n';
-
 export function App() {
+  const { t, tPlural, locale } = useI18n();
   const { isKeyboardOpen } = useMobileViewport();
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('stacked');
@@ -156,7 +163,7 @@ export function App() {
   const [activeProjectMeta, setActiveProjectMeta] = useState<ProjectMeta | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string>('main.scad');
   const [projectFiles, setProjectFiles] = useState<Record<string, ProjectFileContent>>({});
-  const [code, setCode] = useState(TEMPLATES[0].code);
+  const [code, setCode] = useState(() => getLocalizedTemplate('parametric_box').code);
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
   const [installedFonts, setInstalledFonts] = useState<Record<string, Uint8Array>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
@@ -173,6 +180,18 @@ export function App() {
   const [activeProfile, setActiveProfile] = useState<string>(DESIGN_DEFAULTS_ID);
   const [activeParamValues, setActiveParamValues] = useState<Record<string, string>>({});
   const [companionJsonPath, setCompanionJsonPath] = useState<string>('');
+  const [customizerAutoRender, setCustomizerAutoRender] = useState<boolean>(() =>
+    readCustomizerAutoRenderPreference()
+  );
+  const [hasUnrenderedParamChanges, setHasUnrenderedParamChanges] = useState(false);
+  const customizerAutoRenderRef = useRef(customizerAutoRender);
+  const customizerRenderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearCustomizerRenderTimer = useCallback(() => {
+    if (customizerRenderTimerRef.current !== null) {
+      clearTimeout(customizerRenderTimerRef.current);
+      customizerRenderTimerRef.current = null;
+    }
+  }, []);
 
   // Engine & Storage Readiness
   const [isWasmReady, setIsWasmReady] = useState(openscadService.ready);
@@ -288,7 +307,7 @@ export function App() {
   const handleExportStlRef = useRef<() => void>(() => {});
   const viewportRef = useRef<Viewport3DHandle | null>(null);
 
-  const projectDisplayName = activeProjectMeta?.name || 'MeineBox';
+  const projectDisplayName = activeProjectMeta?.name || t('common.defaultProjectName');
   const activeFileBaseName =
     (activeFilePath ? activeFilePath.split('/').pop()?.replace(/\.scad$/i, '') : '') ||
     projectDisplayName;
@@ -540,6 +559,9 @@ export function App() {
           ? animationTimeOverride
           : animationTimeRef.current;
 
+      clearCustomizerRenderTimer();
+      setHasUnrenderedParamChanges(false);
+
       if (isRenderingRef.current) {
         pendingRenderRef.current = {
           code: codeToRender,
@@ -631,7 +653,15 @@ export function App() {
         }
       }
     },
-    [code, projectFiles, installedLibraries, activeFilePath, activeParamValues, checkMissingInclude]
+    [
+      code,
+      projectFiles,
+      installedLibraries,
+      activeFilePath,
+      activeParamValues,
+      checkMissingInclude,
+      clearCustomizerRenderTimer
+    ]
   );
 
   // Activate a loaded ProjectMeta + files cleanly in workspace state & trigger render
@@ -652,7 +682,7 @@ export function App() {
 
       const mainContent = targetPath && filesMap[targetPath] !== undefined
         ? fileContentToString(filesMap[targetPath])
-        : DEFAULT_BLANK_SCAD;
+        : getDefaultBlankScad();
 
       const companion = targetPath ? findCompanionPresetJson(targetPath, filesMap) : null;
 
@@ -780,17 +810,20 @@ export function App() {
             items: res.conflicts
           });
           showToast(
-            `Sync-Konflikt in ${res.conflicts.length} ${
-              res.conflicts.length === 1 ? 'Datei' : 'Dateien'
-            } erkannt`
+            translatePlural(res.conflicts.length, 'app.toastSyncConflictOne', 'app.toastSyncConflictOther', {
+              count: res.conflicts.length
+            })
           );
         } else if (!options?.silent) {
           if (res.pulledCount > 0 || res.pushedCount > 0 || res.deletedRemoteCount > 0 || res.deletedLocalCount > 0) {
             showToast(
-              `Drive synchronisiert (↓${res.pulledCount} / ↑${res.pushedCount})`
+              translate('app.toastDriveSynced', {
+                pulled: res.pulledCount,
+                pushed: res.pushedCount
+              })
             );
           } else {
-            showToast('Google Drive ist auf dem neuesten Stand');
+            showToast(translate('app.toastDriveUpToDate'));
           }
         }
       } catch (err: unknown) {
@@ -798,11 +831,13 @@ export function App() {
           setDriveAuth(googleDriveClient.getAuthState());
           setDriveAuthExpiredNotice(true);
           if (!options?.silent) {
-            showToast('Google-Drive-Sitzung abgelaufen — lokale Änderungen sind sicher.');
+            showToast(translate('app.toastDriveExpired'));
           }
         } else if (!options?.silent) {
           showToast(
-            `Sync-Fehler: ${err instanceof Error ? err.message : 'Unbekannter Fehler'}`
+            translate('app.toastSyncError', {
+              error: err instanceof Error ? err.message : translate('common.unknownError')
+            })
           );
         }
         await refreshProjectsList(false);
@@ -914,13 +949,13 @@ export function App() {
   // Update document title to highlight shared previews or unsynced GitHub projects
   useEffect(() => {
     if (sharedSession) {
-      document.title = `${sharedSession.displayName} (Geteilt) — WebSCAD`;
+      document.title = t('app.docTitleShared', { name: sharedSession.displayName });
     } else if (hasAnyUnsyncedGitHub) {
-      document.title = `● ${projectDisplayName} (nicht gepusht) — WebSCAD`;
+      document.title = t('app.docTitleDirty', { name: projectDisplayName });
     } else {
-      document.title = `${projectDisplayName} — WebSCAD`;
+      document.title = t('app.docTitleNormal', { name: projectDisplayName });
     }
-  }, [sharedSession, hasAnyUnsyncedGitHub, projectDisplayName]);
+  }, [sharedSession, hasAnyUnsyncedGitHub, projectDisplayName, t]);
 
   // Preload GIS whenever the shared-link auth screen requires Google Drive sign-in
   useEffect(() => {
@@ -1002,10 +1037,12 @@ export function App() {
         if (activeProjectMeta?.storageType === 'gdrive' && activeProjectIdRef.current) {
           await handleSyncProject(activeProjectIdRef.current, { silent: true });
         }
-        showToast('Google Drive wieder verbunden');
+        showToast(translate('app.toastDriveReconnected'));
       })
       .catch((err: unknown) => {
-        showToast(err instanceof Error ? err.message : 'Wiederverbinden fehlgeschlagen.');
+        showToast(
+          err instanceof Error ? err.message : translate('app.driveReconnectFailed')
+        );
         setIsDriveSettingsOpen(true);
       })
       .finally(() => {
@@ -1078,7 +1115,10 @@ export function App() {
 
       if (loaded.requestedFileMissing && loaded.target.file) {
         showToast(
-          `Hinweis: „${loaded.target.file}“ nicht gefunden — „${loaded.activeFilePath}“ geöffnet`
+          translate('app.toastSharedMissingFile', {
+            requested: loaded.target.file,
+            opened: loaded.activeFilePath
+          })
         );
       }
 
@@ -1116,8 +1156,11 @@ export function App() {
         target,
         progressText:
           target.source === 'github'
-            ? `Lade GitHub-Projekt ${target.owner}/${target.repo}…`
-            : 'Lade Projekt von Google Drive…'
+            ? translate('app.loadingSharedGitHub', {
+                owner: target.owner,
+                repo: target.repo
+              })
+            : translate('app.loadingSharedDrive')
       });
 
       try {
@@ -1136,7 +1179,10 @@ export function App() {
         });
         activateLoadedSharedProject(loaded, libsOverride);
         showToast(
-          `Geteiltes Projekt „${loaded.displayName}“ geladen (${Object.keys(loaded.files).length} Dateien)`
+          translate('app.toastSharedLoaded', {
+            name: loaded.displayName,
+            count: Object.keys(loaded.files).length
+          })
         );
       } catch (err: unknown) {
         if (err instanceof SharedLoadAuthRequiredError) {
@@ -1153,7 +1199,7 @@ export function App() {
           target,
           progressText: '',
           errorMessage:
-            err instanceof Error ? err.message : 'Geteiltes Projekt konnte nicht geladen werden.'
+            err instanceof Error ? err.message : translate('app.sharedLoadFailed')
         });
       }
     },
@@ -1230,10 +1276,10 @@ export function App() {
               : pickDefaultScadPath(legacyFiles);
           const migratedName =
             legacyKeys.length > 1
-              ? savedName || 'Gespeicherter Ordner'
+              ? savedName || translate('app.migrationFolderFallback')
               : legacyPath.split('/').pop()?.replace(/\.scad$/i, '') ||
                 savedName ||
-                'Gespeichertes Projekt';
+                translate('app.migrationProjectFallback');
           const migratedKind: SavedProjectKind = legacyKeys.length > 1 ? 'folder' : 'file';
           const now = Date.now();
           const migratedMeta: ProjectMeta = {
@@ -1256,8 +1302,8 @@ export function App() {
 
         // Always-project boot unless booting straight into a shared link preview
         if (list.length === 0 && !initialShareTarget) {
-          const bootName = savedName || 'MeineBox';
-          const bootCode = savedCode || TEMPLATES[0].code;
+          const bootName = savedName || translate('common.defaultProjectName');
+          const bootCode = savedCode || getLocalizedTemplate('parametric_box').code;
           const bootPath = savedFilePath || 'main.scad';
           const created = await projectRepository.createProject({
             name: bootName,
@@ -1378,6 +1424,24 @@ export function App() {
     isSidebarOpen,
     sharedSession
   ]);
+
+  // Persist Customizer Auto-Render preference (including shared-link sessions)
+  useEffect(() => {
+    customizerAutoRenderRef.current = customizerAutoRender;
+    try {
+      localStorage.setItem(CUSTOMIZER_AUTO_RENDER_STORAGE_KEY, String(customizerAutoRender));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [customizerAutoRender]);
+
+  // Cancel any pending debounced Customizer render on file/project switch or unmount
+  useEffect(() => {
+    clearCustomizerRenderTimer();
+    setHasUnrenderedParamChanges(false);
+  }, [activeProjectId, activeFilePath, clearCustomizerRenderTimer]);
+
+  useEffect(() => () => clearCustomizerRenderTimer(), [clearCustomizerRenderTimer]);
 
   // WASM ready listener
   useEffect(() => {
@@ -1510,15 +1574,69 @@ export function App() {
     [activeProjectId, activeFilePath, companionJsonPath, scheduleAutoSync]
   );
 
-  // Update active Customizer parameter overrides
+  // Update active Customizer parameter overrides (with input-type-aware debounced auto-render)
   const handleActiveParamValuesChange = useCallback(
-    (values: Record<string, string>, triggerRender = false) => {
+    (values: Record<string, string>, trigger: CustomizerChangeTrigger = 'immediate') => {
       setActiveParamValues(values);
-      if (triggerRender) {
+      clearCustomizerRenderTimer();
+
+      if (trigger === 'none') {
+        return;
+      }
+
+      if (!customizerAutoRenderRef.current) {
+        setHasUnrenderedParamChanges(true);
+        return;
+      }
+
+      if (!isWasmReady) {
+        return;
+      }
+
+      const delayMs = CUSTOMIZER_DEBOUNCE_MS[trigger];
+      if (delayMs === 0) {
+        setHasUnrenderedParamChanges(false);
         handleRender(code, projectFiles, installedLibraries, activeFilePath, values);
+      } else {
+        setHasUnrenderedParamChanges(true);
+        customizerRenderTimerRef.current = setTimeout(() => {
+          customizerRenderTimerRef.current = null;
+          handleRender(code, projectFiles, installedLibraries, activeFilePath, values);
+        }, delayMs);
       }
     },
-    [code, projectFiles, installedLibraries, activeFilePath, handleRender]
+    [
+      code,
+      projectFiles,
+      installedLibraries,
+      activeFilePath,
+      isWasmReady,
+      clearCustomizerRenderTimer,
+      handleRender
+    ]
+  );
+
+  const handleCustomizerAutoRenderChange = useCallback(
+    (enabled: boolean) => {
+      setCustomizerAutoRender(enabled);
+      customizerAutoRenderRef.current = enabled;
+      clearCustomizerRenderTimer();
+      if (enabled && hasUnrenderedParamChanges && isWasmReady) {
+        setHasUnrenderedParamChanges(false);
+        handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
+      }
+    },
+    [
+      clearCustomizerRenderTimer,
+      hasUnrenderedParamChanges,
+      isWasmReady,
+      handleRender,
+      code,
+      projectFiles,
+      installedLibraries,
+      activeFilePath,
+      activeParamValues
+    ]
   );
 
   const hasErrors = Boolean(
@@ -1566,7 +1684,10 @@ export function App() {
           existingPaths,
           onProgress: (_done, currentPath) => {
             setResolveProgressText(
-              `Lade (${totalDownloaded + _done}): ${currentPath.split('/').pop() || currentPath}`
+              translate('app.resolvingProgress', {
+                count: totalDownloaded + _done,
+                file: currentPath.split('/').pop() || currentPath
+              })
             );
           }
         });
@@ -1585,7 +1706,7 @@ export function App() {
 
       if (totalDownloaded === 0) {
         throw new Error(
-          `Kein automatischer Download-Pfad für "${missingIncludes[0]}" gefunden. Bitte manuell im Bibliotheks-Manager hinzufügen.`
+          translate('libs.noAutoDownloadPath', { path: missingIncludes[0] })
         );
       }
 
@@ -1597,15 +1718,17 @@ export function App() {
       setMissingIncludes([]);
       showToast(
         totalDownloaded === 1
-          ? `Bibliothek "${resolvable[0]}" geladen`
-          : `${totalDownloaded} Bibliotheksdateien geladen`
+          ? translate('app.toastLibraryLoadedSingle', { path: resolvable[0] })
+          : translate('app.toastLibraryLoadedMany', { count: totalDownloaded })
       );
 
       handleRender(code, projectFiles, updatedLibs, activeFilePath, activeParamValues);
       extractParamsForFile(code, projectFiles, updatedLibs, activeFilePath);
     } catch (err: unknown) {
       alert(
-        `Fehler beim Laden der Bibliothek: ${err instanceof Error ? err.message : String(err)}`
+        translate('app.alertLibraryLoadFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
       );
     } finally {
       setIsResolvingInclude(false);
@@ -1649,10 +1772,13 @@ export function App() {
 
     if (companion) {
       showToast(
-        `Datei "${selectedPath}" geöffnet (${Object.keys(companion.parameterSets).length} Profile)`
+        translate('app.toastFileOpenedWithProfiles', {
+          path: selectedPath,
+          count: Object.keys(companion.parameterSets).length
+        })
       );
     } else {
-      showToast(`Datei "${selectedPath}" geöffnet`);
+      showToast(translate('app.toastFileOpened', { path: selectedPath }));
     }
 
     handleRender(fileContent, updatedFiles, installedLibraries, selectedPath, {});
@@ -1663,7 +1789,7 @@ export function App() {
   const handleCreateFileInProject = async (relPath: string) => {
     animationPauseRef.current();
     const check = validateRelativePath(relPath);
-    if (!check.valid) throw new Error(check.error || 'Ungültiger Pfad.');
+    if (!check.valid) throw new Error(check.error || translate('sidebar.invalidPath'));
     const targetPath = check.normalized;
 
     await flushPendingFileSave();
@@ -1705,7 +1831,7 @@ export function App() {
       handleRender(defaultContent, nextFiles, installedLibraries, targetPath, {});
       extractParamsForFile(defaultContent, nextFiles, installedLibraries, targetPath);
     }
-    showToast(`Datei "${targetPath}" erstellt`);
+    showToast(translate('app.toastFileCreated', { path: targetPath }));
   };
 
   // Rename a file inside the active project
@@ -1727,7 +1853,7 @@ export function App() {
         handleRender(updatedCode, nextFiles, installedLibraries, newPath, activeParamValues);
         extractParamsForFile(updatedCode, nextFiles, installedLibraries, newPath);
       }
-      showToast(`Umbenannt zu "${newPath}"`);
+      showToast(translate('app.toastRenamed', { path: newPath }));
       return;
     }
     if (!activeProjectId) return;
@@ -1753,14 +1879,14 @@ export function App() {
     if (res.meta.storageType === 'gdrive') {
       scheduleAutoSync(res.meta.id);
     }
-    showToast(`Umbenannt zu "${newPath}"`);
+    showToast(translate('app.toastRenamed', { path: newPath }));
   };
 
   // Delete a file inside the active project
   const handleDeleteFileInProject = async (relPath: string) => {
     animationPauseRef.current();
     if (Object.keys(projectFiles).length <= 1) {
-      showToast('Die letzte Datei im Projekt kann nicht gelöscht werden.');
+      showToast(translate('app.toastCannotDeleteLastFile'));
       return;
     }
     await flushPendingFileSave();
@@ -1783,7 +1909,7 @@ export function App() {
           extractParamsForFile(nextCode, nextFiles, installedLibraries, fallbackPath);
         }
       }
-      showToast(`"${relPath}" gelöscht`);
+      showToast(translate('app.toastDeleted', { path: relPath }));
       return;
     }
     if (!activeProjectId) return;
@@ -1810,14 +1936,14 @@ export function App() {
         extractParamsForFile(nextCode, res.files, installedLibraries, fallbackPath);
       } else {
         setActiveFilePath('');
-        setCode(DEFAULT_BLANK_SCAD);
+        setCode(getDefaultBlankScad());
       }
     }
 
     if (res.meta.storageType === 'gdrive') {
       scheduleAutoSync(res.meta.id);
     }
-    showToast(`"${relPath}" gelöscht`);
+    showToast(translate('app.toastDeleted', { path: relPath }));
   };
 
   // Insert import("relPath"); / include <relPath> into current OpenSCAD editor
@@ -1826,7 +1952,7 @@ export function App() {
     const prefix = code.endsWith('\n') || code.length === 0 ? '' : '\n';
     const nextCode = `${code}${prefix}${snippet}\n`;
     handleCodeChange(nextCode);
-    showToast(`${snippet} in Editor eingefügt`);
+    showToast(translate('app.toastInsertedSnippet', { snippet }));
   };
 
   // Add selected local files (.scad, .stl, .json, assets) into the currently active project
@@ -1886,7 +2012,7 @@ export function App() {
           setActiveParamValues(vals);
           handleRender(code, mergedFiles, installedLibraries, activeFilePath, vals);
         }
-        showToast(`Preset "${firstAddedJson}" geladen & gespeichert`);
+        showToast(translate('app.toastPresetLoaded', { name: firstAddedJson }));
         return;
       }
     }
@@ -1900,17 +2026,26 @@ export function App() {
       setCode(nextCode);
       handleRender(nextCode, mergedFiles, installedLibraries, firstAddedScad, {});
       extractParamsForFile(nextCode, mergedFiles, installedLibraries, firstAddedScad);
-      showToast(`"${firstAddedScad}" zum Projekt hinzugefügt`);
+      showToast(translate('app.toastAddedToProject', { name: firstAddedScad }));
       return;
     }
 
     if (addedKeys.length === 1 && isFontFile(addedKeys[0])) {
       const addedFontBytes = addedMap[addedKeys[0]];
       if (addedFontBytes instanceof Uint8Array) {
-        const meta = parseFontMetadata(addedFontBytes, addedKeys[0]);
-        showToast(`"${addedKeys[0]}" als Schrift ("${meta.family}") hinzugefügt`);
+        const meta = parseFontMetadata(
+          addedFontBytes,
+          addedKeys[0],
+          translate('fonts.unknownFont')
+        );
+        showToast(
+          translate('app.toastFontAddedToProject', {
+            name: addedKeys[0],
+            family: meta.family
+          })
+        );
       } else {
-        showToast(`"${addedKeys[0]}" zum Projekt hinzugefügt`);
+        showToast(translate('app.toastAddedToProject', { name: addedKeys[0] }));
       }
       handleRender(code, mergedFiles, installedLibraries, activeFilePath, activeParamValues);
       return;
@@ -1918,8 +2053,8 @@ export function App() {
 
     showToast(
       addedKeys.length === 1
-        ? `"${addedKeys[0]}" zum Projekt hinzugefügt`
-        : `${addedKeys.length} Dateien zum Projekt hinzugefügt`
+        ? translate('app.toastAddedToProject', { name: addedKeys[0] })
+        : translate('app.toastFilesAddedMany', { count: addedKeys.length })
     );
     handleRender(code, mergedFiles, installedLibraries, activeFilePath, activeParamValues);
   };
@@ -1937,7 +2072,7 @@ export function App() {
     // Check for ZIP archive first
     const zipFile = files.find((f) => /\.zip$/i.test(f.name));
     if (zipFile) {
-      setHubTransferMessage(`Entpacke "${zipFile.name}"...`);
+      setHubTransferMessage(translate('app.transferUnpackingZip', { name: zipFile.name }));
       try {
         const zip = await JSZip.loadAsync(zipFile);
         const rawFilesMap: Record<string, ProjectFileContent> = {};
@@ -1954,14 +2089,14 @@ export function App() {
         const newFilesMap = stripCommonRootFolder(rawFilesMap);
         const mainChosenPath = pickDefaultScadPath(newFilesMap);
         if (!mainChosenPath) {
-          alert('Keine .scad-Datei in diesem ZIP-Archiv gefunden.');
+          alert(translate('app.alertZipNoScad'));
           return;
         }
 
         const zipName =
           zipFile.name.replace(/\.zip$/i, '') ||
           mainChosenPath.split('/').pop()?.replace(/\.scad$/i, '') ||
-          'ZIP-Projekt';
+          translate('app.zipProjectFallback');
 
         const created = await projectRepository.createProject({
           name: zipName,
@@ -1971,7 +2106,9 @@ export function App() {
           activeFilePath: mainChosenPath,
           onProgress: (done, total, cur) => {
             if (targetStorage === 'gdrive') {
-              setHubTransferMessage(`Lade hoch (${done}/${total}): ${cur || ''}`);
+              setHubTransferMessage(
+                translate('app.transferUploading', { done, total, file: cur || '' })
+              );
             }
           }
         });
@@ -1980,9 +2117,14 @@ export function App() {
         clearShareParamsAndSession();
         const applied = applyActivatedProject(created.meta, created.files);
         showToast(
-          `Projekt "${created.meta.name}" in ${
-            targetStorage === 'gdrive' ? 'Google Drive' : 'Browser'
-          } erstellt (${Object.keys(created.files).length} Dateien)`
+          translate('app.toastProjectCreated', {
+            name: created.meta.name,
+            storage:
+              targetStorage === 'gdrive'
+                ? translate('common.googleDrive')
+                : translate('common.browser'),
+            count: Object.keys(created.files).length
+          })
         );
         handleRender(
           applied.mainContent,
@@ -1995,7 +2137,9 @@ export function App() {
         return;
       } catch (err: unknown) {
         alert(
-          `ZIP-Import fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`
+          translate('app.alertZipImportFailed', {
+            error: err instanceof Error ? err.message : String(err)
+          })
         );
         return;
       } finally {
@@ -2043,13 +2187,13 @@ export function App() {
         const addedCount = Object.keys(newFilesMap).length;
         showToast(
           addedCount === 1
-            ? `"${Object.keys(newFilesMap)[0]}" zum Projekt hinzugefügt`
-            : `${addedCount} Dateien zum Projekt hinzugefügt`
+            ? translate('app.toastAddedToProject', { name: Object.keys(newFilesMap)[0] })
+            : translate('app.toastFilesAddedMany', { count: addedCount })
         );
         handleRender(code, mergedFiles, installedLibraries, activeFilePath, activeParamValues);
         return;
       }
-      alert('Keine gültige .scad-Datei gefunden.');
+      alert(translate('app.alertNoValidScad'));
       return;
     }
 
@@ -2069,7 +2213,9 @@ export function App() {
         activeFilePath: mainRelPath,
         onProgress: (done, total, cur) => {
           if (targetStorage === 'gdrive') {
-            setHubTransferMessage(`Lade hoch (${done}/${total}): ${cur || ''}`);
+            setHubTransferMessage(
+              translate('app.transferUploading', { done, total, file: cur || '' })
+            );
           }
         }
       });
@@ -2077,7 +2223,10 @@ export function App() {
       await refreshProjectsList(false);
       const applied = applyActivatedProject(created.meta, created.files);
       showToast(
-        `Projekt "${created.meta.name}" (${Object.keys(created.files).length} Dateien) erstellt`
+        translate('app.toastFolderImported', {
+          name: created.meta.name,
+          count: Object.keys(created.files).length
+        })
       );
       handleRender(
         applied.mainContent,
@@ -2088,7 +2237,11 @@ export function App() {
       );
       extractParamsForFile(applied.mainContent, created.files, installedLibraries, applied.targetPath);
     } catch (err: unknown) {
-      alert(`Projekt-Import fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+      alert(
+        translate('app.alertProjectImportFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     } finally {
       setHubTransferMessage(null);
     }
@@ -2119,15 +2272,21 @@ export function App() {
     await flushPendingFileSave();
     setLoadingProjectId(item.id);
     if (item.isRemoteOnly) {
-      setHubTransferMessage(`Lade "${item.name}" aus Google Drive...`);
+      setHubTransferMessage(translate('app.transferLoadingDrive', { name: item.name }));
     }
 
     try {
       const loaded = await projectRepository.openProject(item, (done, total, cur) => {
-        setHubTransferMessage(`Lade aus Drive (${done}/${total}): ${cur || ''}`);
+        setHubTransferMessage(
+          translate('app.transferLoadingDriveFiles', {
+            done,
+            total,
+            file: cur || ''
+          })
+        );
       });
       if (!loaded) {
-        showToast('Projekt konnte nicht geladen werden.');
+        showToast(translate('app.toastProjectLoadFailed'));
         return;
       }
 
@@ -2138,9 +2297,18 @@ export function App() {
       const applied = applyActivatedProject(loaded.meta, loaded.files);
       setIsProjectsHubOpen(false);
       showToast(
-        `Projekt "${loaded.meta.name}" geöffnet (${Object.keys(loaded.files).length} Dateien${
-          applied.companionCount > 0 ? `, ${applied.companionCount} Profile` : ''
-        })`
+        translate('app.toastProjectOpened', {
+          name: loaded.meta.name,
+          filesPart: translate('app.toastProjectOpenedFilesPart', {
+            count: Object.keys(loaded.files).length
+          }),
+          profilesPart:
+            applied.companionCount > 0
+              ? translate('app.toastProjectOpenedProfilesPart', {
+                  count: applied.companionCount
+                })
+              : ''
+        })
       );
       handleRender(
         applied.mainContent,
@@ -2165,7 +2333,11 @@ export function App() {
         setDriveAuth(googleDriveClient.getAuthState());
         setDriveAuthExpiredNotice(true);
       }
-      alert(`Fehler beim Öffnen: ${err instanceof Error ? err.message : String(err)}`);
+      alert(
+        translate('app.alertOpenFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     } finally {
       setLoadingProjectId(null);
       setHubTransferMessage(null);
@@ -2179,13 +2351,13 @@ export function App() {
       name,
       storageType,
       kind: 'blank',
-      files: { 'main.scad': DEFAULT_BLANK_SCAD },
+      files: { 'main.scad': getDefaultBlankScad() },
       activeFilePath: 'main.scad'
     });
     await refreshProjectsList(false);
     clearShareParamsAndSession();
     const applied = applyActivatedProject(created.meta, created.files);
-    showToast(`Projekt "${created.meta.name}" angelegt`);
+    showToast(translate('app.toastBlankCreated', { name: created.meta.name }));
     handleRender(applied.mainContent, created.files, installedLibraries, applied.targetPath, {});
     extractParamsForFile(applied.mainContent, created.files, installedLibraries, applied.targetPath);
   };
@@ -2207,7 +2379,7 @@ export function App() {
     await refreshProjectsList(false);
     clearShareParamsAndSession();
     const applied = applyActivatedProject(created.meta, created.files);
-    showToast(`Vorlage "${created.meta.name}" erstellt`);
+    showToast(translate('app.toastTemplateCreated', { name: created.meta.name }));
     handleRender(applied.mainContent, created.files, installedLibraries, applied.targetPath, {});
     extractParamsForFile(applied.mainContent, created.files, installedLibraries, applied.targetPath);
   };
@@ -2217,9 +2389,18 @@ export function App() {
     if (!itemOrActive && sharedSessionRef.current) {
       try {
         const res = await exportProjectAsZip(projectDisplayName, projectFiles);
-        showToast(`Exportiert: ${res.filename} (${res.fileCount} Dateien)`);
+        showToast(
+          translate('app.toastExportedZip', {
+            filename: res.filename,
+            count: res.fileCount
+          })
+        );
       } catch (err: unknown) {
-        alert(`ZIP-Export fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+        alert(
+          translate('app.alertZipExportFailed', {
+            error: err instanceof Error ? err.message : String(err)
+          })
+        );
       }
       return;
     }
@@ -2229,11 +2410,26 @@ export function App() {
     try {
       setLoadingProjectId(target.id);
       const res = await projectRepository.exportProjectZip(target, (done, total, cur) => {
-        setHubTransferMessage(`Lade für ZIP-Export (${done}/${total}): ${cur || ''}`);
+        setHubTransferMessage(
+          translate('app.transferLoadingExportZip', {
+            done,
+            total,
+            file: cur || ''
+          })
+        );
       });
-      showToast(`Exportiert: ${res.filename} (${res.fileCount} Dateien)`);
+      showToast(
+        translate('app.toastExportedZip', {
+          filename: res.filename,
+          count: res.fileCount
+        })
+      );
     } catch (err: unknown) {
-      alert(`ZIP-Export fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+      alert(
+        translate('app.alertZipExportFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     } finally {
       setLoadingProjectId(null);
       setHubTransferMessage(null);
@@ -2247,27 +2443,42 @@ export function App() {
       if (updated && updated.id === activeProjectId) {
         setActiveProjectMeta(updated);
       }
-      showToast(`Projekt umbenannt in "${newName}"`);
+      showToast(translate('app.toastProjectRenamed', { name: newName }));
     } catch (err: unknown) {
-      alert(`Umbenennen fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+      alert(
+        translate('app.alertRenameFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     }
   };
 
   const handleDuplicateProject = async (item: ProjectListItem) => {
     await flushPendingFileSave();
     setLoadingProjectId(item.id);
-    setHubTransferMessage(`Dupliziere "${item.name}"...`);
+    setHubTransferMessage(translate('app.transferDuplicating', { name: item.name }));
     try {
       const dup = await projectRepository.duplicateProject(
         item,
-        `${item.name} Kopie`,
+        translate('app.duplicateSuffix', { name: item.name }),
         item.storageType,
-        (done, total, cur) => setHubTransferMessage(`Übertrage (${done}/${total}): ${cur || ''}`)
+        (done, total, cur) =>
+          setHubTransferMessage(
+            translate('app.transferTransferring', {
+              done,
+              total,
+              file: cur || ''
+            })
+          )
       );
       await refreshProjectsList(false);
-      showToast(`Kopie "${dup.meta.name}" erstellt`);
+      showToast(translate('app.toastDuplicateCreated', { name: dup.meta.name }));
     } catch (err: unknown) {
-      alert(`Duplizieren fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+      alert(
+        translate('app.alertDuplicateFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     } finally {
       setLoadingProjectId(null);
       setHubTransferMessage(null);
@@ -2308,10 +2519,10 @@ export function App() {
         } else {
           // Ensure IDE always stays inside a valid project
           const fallback = await projectRepository.createProject({
-            name: 'MeineBox',
+            name: translate('common.defaultProjectName'),
             storageType: 'browser',
             kind: 'template',
-            files: { 'main.scad': TEMPLATES[0].code },
+            files: { 'main.scad': getLocalizedTemplate('parametric_box').code },
             activeFilePath: 'main.scad'
           });
           await refreshProjectsList(false);
@@ -2325,9 +2536,13 @@ export function App() {
           );
         }
       }
-      showToast(`Projekt "${item.name}" gelöscht`);
+      showToast(translate('app.toastProjectDeleted', { name: item.name }));
     } catch (err: unknown) {
-      alert(`Löschen fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+      alert(
+        translate('app.alertDeleteFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     }
   };
 
@@ -2351,14 +2566,12 @@ export function App() {
       );
     }
 
+    const storageLabel =
+      targetStorage === 'gdrive' ? translate('common.googleDrive') : translate('common.browser');
     showToast(
       options.keepCopy
-        ? `Kopie "${res.meta.name}" in ${
-            targetStorage === 'gdrive' ? 'Google Drive' : 'Browser'
-          } erstellt`
-        : `"${res.meta.name}" nach ${
-            targetStorage === 'gdrive' ? 'Google Drive' : 'Browser'
-          } verschoben`
+        ? translate('app.toastProjectCopied', { name: res.meta.name, storage: storageLabel })
+        : translate('app.toastProjectMoved', { name: res.meta.name, storage: storageLabel })
     );
   };
 
@@ -2384,7 +2597,7 @@ export function App() {
       }
     }
     setSyncConflicts(null);
-    showToast('Sync-Konflikte erfolgreich gelöst');
+    showToast(translate('app.toastConflictsResolved'));
   };
 
   // --- GitHub Sync Handlers (strictly manual commit & push) ---
@@ -2412,9 +2625,11 @@ export function App() {
       setActiveGitHubState(res.gitState);
       const applied = applyActivatedProject(res.meta, res.files);
       showToast(
-        `GitHub-Repo „${res.meta.github?.owner}/${res.meta.github?.repo}“ importiert (${
-          Object.keys(res.files).length
-        } Dateien)`
+        translate('app.toastGitHubImported', {
+          owner: res.meta.github?.owner || '',
+          repo: res.meta.github?.repo || '',
+          count: Object.keys(res.files).length
+        })
       );
       handleRender(
         applied.mainContent,
@@ -2504,10 +2719,10 @@ export function App() {
       }
 
       const fallback = await projectRepository.createProject({
-        name: 'MeineBox',
+        name: translate('common.defaultProjectName'),
         storageType: 'browser',
         kind: 'template',
-        files: { 'main.scad': TEMPLATES[0].code },
+        files: { 'main.scad': getLocalizedTemplate('parametric_box').code },
         activeFilePath: 'main.scad'
       });
       await refreshProjectsList(false);
@@ -2597,7 +2812,7 @@ export function App() {
           activeProfile,
           activeParamValues
         );
-        showToast(`GitHub-Projekt „${syncedMeta.name}“ gespeichert`);
+        showToast(translate('app.toastSavedGitHubProject', { name: syncedMeta.name }));
         return;
       }
 
@@ -2617,10 +2832,12 @@ export function App() {
         activeProfile,
         activeParamValues
       );
-      showToast(`„${created.meta.name}“ im Browser gespeichert`);
+      showToast(translate('app.toastSavedInBrowser', { name: created.meta.name }));
     } catch (err: unknown) {
       alert(
-        `Projekt konnte nicht gespeichert werden: ${err instanceof Error ? err.message : String(err)}`
+        translate('app.alertSaveProjectFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
       );
     } finally {
       setIsSavingSharedProject(false);
@@ -2720,7 +2937,10 @@ export function App() {
         );
       }
       showToast(
-        `Mit GitHub verknüpft: ${res.meta.github?.owner}/${res.meta.github?.repo} (noch nicht gepusht)`
+        translate('app.toastGitHubLinked', {
+          owner: res.meta.github?.owner || '',
+          repo: res.meta.github?.repo || ''
+        })
       );
     } catch (err) {
       syncGitHubAuthOnError(err);
@@ -2742,12 +2962,14 @@ export function App() {
       const state = updated.github?.remoteState;
       if (state === 'behind') {
         showToast(
-          `Auf GitHub liegen ${updated.github?.remoteBehindBy || 1} neue Commit(s) vor`
+          translate('app.toastGitHubNewCommits', {
+            count: updated.github?.remoteBehindBy || 1
+          })
         );
       } else if (state === 'diverged') {
-        showToast('GitHub-Branch weicht ab — Pull erforderlich');
+        showToast(translate('app.toastGitHubDiverged'));
       } else {
-        showToast('GitHub-Status aktualisiert');
+        showToast(translate('app.toastGitHubStatusUpdated'));
       }
     } catch (err) {
       syncGitHubAuthOnError(err);
@@ -2771,7 +2993,7 @@ export function App() {
         setActiveProjectMeta(res.meta);
       }
       await refreshProjectsList(false);
-      showToast('Lokal im Browser committed (noch nicht gepusht)');
+      showToast(translate('app.toastCommittedLocal'));
     } finally {
       setIsGitHubBusy(false);
     }
@@ -2796,7 +3018,7 @@ export function App() {
         setActiveProjectMeta(res.meta);
       }
       await refreshProjectsList(false);
-      showToast('Committed & zu GitHub gepusht');
+      showToast(translate('app.toastCommittedAndPushed'));
     } catch (err) {
       syncGitHubAuthOnError(err);
       const latestState = await githubProjectStateStorage.get(projectId).catch(() => null);
@@ -2824,9 +3046,9 @@ export function App() {
       }
       await refreshProjectsList(false);
       showToast(
-        res.pushedCommitCount === 1
-          ? '1 Commit zu GitHub gepusht'
-          : `${res.pushedCommitCount} Commits zu GitHub gepusht`
+        translatePlural(res.pushedCommitCount, 'app.toastPushedOne', 'app.toastPushedMany', {
+          count: res.pushedCommitCount
+        })
       );
     } catch (err) {
       syncGitHubAuthOnError(err);
@@ -2847,7 +3069,7 @@ export function App() {
         setActiveProjectMeta(res.meta);
       }
       await refreshProjectsList(false);
-      showToast('Letzten lokalen Commit zurückgenommen');
+      showToast(translate('app.toastUndidLastCommit'));
     } finally {
       setIsGitHubBusy(false);
     }
@@ -2902,7 +3124,9 @@ export function App() {
         applyExternalGitHubFiles(res.meta, res.files);
       }
       showToast(
-        paths.length === 1 ? `„${paths[0]}“ zurückgesetzt` : `${paths.length} Dateien zurückgesetzt`
+        paths.length === 1
+          ? translate('app.toastResetOne', { path: paths[0] })
+          : translate('app.toastResetMany', { count: paths.length })
       );
     } finally {
       setIsGitHubBusy(false);
@@ -2933,9 +3157,9 @@ export function App() {
           pendingRemoteHead: res.pendingRemoteHead
         });
         showToast(
-          `Pull-Konflikt in ${res.conflicts.length} ${
-            res.conflicts.length === 1 ? 'Datei' : 'Dateien'
-          } erkannt`
+          translatePlural(res.conflicts.length, 'app.toastPullConflictOne', 'app.toastPullConflictOther', {
+            count: res.conflicts.length
+          })
         );
         return;
       }
@@ -2946,10 +3170,13 @@ export function App() {
           applyExternalGitHubFiles(res.meta, res.files);
         }
         showToast(
-          `GitHub Pull abgeschlossen (${res.pulledCount} geladen, ${res.deletedLocalCount} entfernt)`
+          translate('app.toastPullCompleted', {
+            pulled: res.pulledCount,
+            deleted: res.deletedLocalCount
+          })
         );
       } else {
-        showToast('Repository ist auf dem neuesten Stand');
+        showToast(translate('app.toastRepoUpToDate'));
       }
     } catch (err) {
       syncGitHubAuthOnError(err);
@@ -2980,7 +3207,7 @@ export function App() {
         applyExternalGitHubFiles(res.meta, res.files);
       }
       setGithubConflicts(null);
-      showToast('GitHub-Konflikte gelöst (noch nicht gepusht)');
+      showToast(translate('app.toastGitHubConflictsResolved'));
     } catch (err) {
       syncGitHubAuthOnError(err);
       throw err;
@@ -3000,7 +3227,7 @@ export function App() {
         setProjectFiles(res.files);
       }
       await refreshProjectsList(false);
-      showToast('GitHub-Verknüpfung getrennt (lokale Dateien erhalten)');
+      showToast(translate('app.toastGitHubUnlinked'));
     } finally {
       setIsGitHubBusy(false);
     }
@@ -3020,9 +3247,9 @@ export function App() {
       }
       await refreshProjectsList(false);
       showToast(
-        res.divergedFromUpstream
-          ? `Fork „${res.forkRepo.fullName}“ angelegt (Abgleich per Pull empfohlen)`
-          : `Fork „${res.forkRepo.fullName}“ angelegt — du kannst deine Änderungen jetzt pushen!`
+        translate(res.divergedFromUpstream ? 'app.toastForkDiverged' : 'app.toastForkReady', {
+          name: res.forkRepo.fullName
+        })
       );
     } catch (err) {
       syncGitHubAuthOnError(err);
@@ -3038,13 +3265,19 @@ export function App() {
       return;
     }
     setLoadingProjectId(item.id);
-    setHubTransferMessage(`Lade "${item.name}" aus Google Drive…`);
+    setHubTransferMessage(translate('app.transferLoadingDrive', { name: item.name }));
     try {
       const loaded = await projectRepository.openProject(item, (done, total, cur) => {
-        setHubTransferMessage(`Lade aus Drive (${done}/${total}): ${cur || ''}`);
+        setHubTransferMessage(
+          translate('app.transferLoadingDriveFiles', {
+            done,
+            total,
+            file: cur || ''
+          })
+        );
       });
       if (!loaded) {
-        showToast('Projekt konnte nicht geladen werden.');
+        showToast(translate('app.toastProjectLoadFailed'));
         return;
       }
       await refreshProjectsList(false);
@@ -3057,7 +3290,11 @@ export function App() {
         setDriveAuth(googleDriveClient.getAuthState());
         setDriveAuthExpiredNotice(true);
       }
-      alert(`Fehler beim Laden: ${err instanceof Error ? err.message : String(err)}`);
+      alert(
+        translate('app.alertLoadFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     } finally {
       setLoadingProjectId(null);
       setHubTransferMessage(null);
@@ -3081,9 +3318,9 @@ export function App() {
           if (meta?.storageType === 'gdrive' && googleDriveClient.isSignedIn() && navigator.onLine) {
             handleSyncProject(meta.id, { pushOnly: true }).catch(() => {});
           } else if (meta?.storageType === 'github') {
-            showToast('Lokal im Browser gespeichert (noch nicht committed)');
+            showToast(translate('app.toastSavedUncommitted'));
           } else {
-            showToast('Projekt lokal gespeichert');
+            showToast(translate('app.toastSavedLocal'));
           }
         });
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
@@ -3178,9 +3415,11 @@ export function App() {
       return stlBuffer;
     }
     if (isRenderingRef.current) {
-      showToast('Berechnung läuft noch…');
+      showToast(translate('app.toastStillRendering'));
       return null;
     }
+    clearCustomizerRenderTimer();
+    setHasUnrenderedParamChanges(false);
     isRenderingRef.current = true;
     try {
       setIsRendering(true);
@@ -3210,7 +3449,11 @@ export function App() {
       renderedStlCacheKeyRef.current = animation.isOpen ? '' : currentRenderKey;
       return finalStl;
     } catch (err: unknown) {
-      alert('STL Export fehlgeschlagen: ' + (err instanceof Error ? err.message : String(err)));
+      alert(
+        translate('app.alertStlExportFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
       return null;
     } finally {
       isRenderingRef.current = false;
@@ -3224,15 +3467,17 @@ export function App() {
     const fileName = `${modelExportBaseName}.stl`;
     const blob = new Blob([buffer], { type: 'model/stl' });
     downloadBlob(blob, fileName);
-    showToast(`STL exportiert: ${fileName}`);
+    showToast(translate('app.toastStlExported', { filename: fileName }));
   };
   handleExportStlRef.current = handleExportSTL;
 
   const handleExport3MF = async () => {
     if (isRenderingRef.current) {
-      showToast('Berechnung läuft noch…');
+      showToast(translate('app.toastStillRendering'));
       return;
     }
+    clearCustomizerRenderTimer();
+    setHasUnrenderedParamChanges(false);
     isRenderingRef.current = true;
     try {
       setIsRendering(true);
@@ -3250,9 +3495,13 @@ export function App() {
       const fileName = `${modelExportBaseName}.3mf`;
       const blob = new Blob([res.buffer], { type: 'model/3mf' });
       downloadBlob(blob, fileName);
-      showToast(`3MF exportiert: ${fileName}`);
+      showToast(translate('app.toast3mfExported', { filename: fileName }));
     } catch (err: unknown) {
-      alert('3MF Export fehlgeschlagen: ' + (err instanceof Error ? err.message : String(err)));
+      alert(
+        translate('app.alert3mfExportFailed', {
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
     } finally {
       isRenderingRef.current = false;
       setIsRendering(false);
@@ -3274,7 +3523,7 @@ export function App() {
         await navigator.share({
           files: [file],
           title: fileName,
-          text: 'OpenSCAD 3D Modell exportiert mit WebSCAD'
+          text: translate('app.shareStlText')
         });
       } else {
         const blob = new Blob([buffer], { type: 'model/stl' });
@@ -3300,9 +3549,14 @@ export function App() {
         handleRender(code, projectFiles, installedLibraries, activeFilePath, firstVals);
       }
       setViewMode('customizer');
-      showToast(`Profile aus ${path} geladen (${Object.keys(loaded).length} Profile)!`);
+      showToast(
+        translate('app.toastProfilesLoaded', {
+          path,
+          count: Object.keys(loaded).length
+        })
+      );
     } else {
-      alert(`Konnte keine gültigen OpenSCAD-Profile in ${path} finden.`);
+      alert(translate('app.alertNoValidProfiles', { path }));
     }
   };
 
@@ -3310,7 +3564,7 @@ export function App() {
     <button
       type="button"
       onClick={() => setIsSidebarOpen((prev) => !prev)}
-      title="Projekt-Explorer ein-/ausblenden"
+      title={t('app.toggleExplorerTitle')}
       className="w-full h-7 bg-slate-900 hover:bg-slate-800/80 border-b border-slate-800 px-3 flex items-center justify-between gap-2 text-xs text-slate-300 shrink-0 select-none text-left transition-colors"
     >
       <div className="flex items-center gap-1.5 min-w-0">
@@ -3410,10 +3664,10 @@ export function App() {
         <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-sm border-2 border-dashed border-amber-400 flex flex-col items-center justify-center gap-3 p-6 pointer-events-none">
           <UploadCloud className="w-16 h-16 text-amber-400 animate-bounce" />
           <div className="text-lg font-bold text-slate-100">
-            .scad, .stl, .ttf/.otf, .zip oder Ordner hier ablegen
+            {t('app.dropTitle')}
           </div>
           <div className="text-xs text-slate-400">
-            Assets werden zum aktiven Projekt hinzugefügt; Archive/Ordner legen ein Projekt an
+            {t('app.dropSubtitle')}
           </div>
         </div>
       )}
@@ -3460,7 +3714,11 @@ export function App() {
             refreshProjectsList(true);
           }
         }}
+        driveAuth={driveAuth}
+        githubAuth={githubAuth}
         onOpenLibraries={() => setIsLibrariesOpen(true)}
+        onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
+        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
         onExportProjectZip={() => handleExportProjectZip(null)}
         onExportSTL={handleExportSTL}
         onExport3MF={handleExport3MF}
@@ -3484,7 +3742,7 @@ export function App() {
               <Cloud className="w-4 h-4 text-cyan-300 shrink-0" />
             )}
             <div className="text-slate-200 truncate">
-              <span className="font-semibold text-cyan-200">Geteiltes Projekt:</span>{' '}
+              <span className="font-semibold text-cyan-200">{t('app.sharedBannerLabel')}</span>{' '}
               <strong className="font-mono text-slate-100">
                 {sharedSession.target.source === 'github'
                   ? `${sharedSession.resolvedGitHub?.owner || sharedSession.target.owner}/${
@@ -3492,7 +3750,7 @@ export function App() {
                     } @ ${sharedSession.resolvedGitHub?.branch || sharedSession.target.ref || 'main'}`
                   : sharedSession.resolvedDrive?.name || sharedSession.displayName}
               </strong>
-              <span className="hidden sm:inline text-slate-400"> (temporäre Vorschau)</span>
+              <span className="hidden sm:inline text-slate-400">{t('app.sharedBannerTemp')}</span>
             </div>
           </div>
 
@@ -3503,7 +3761,7 @@ export function App() {
                 onClick={() => void handleOpenProjectFromHub(matchingLocalProjectForShared)}
                 className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/35 font-semibold rounded-lg text-[11px]"
               >
-                Lokale Kopie öffnen
+                {t('app.sharedOpenLocalCopy')}
               </button>
             )}
             <button
@@ -3519,8 +3777,8 @@ export function App() {
               )}
               <span>
                 {sharedSession.target.source === 'github'
-                  ? 'Im Browser speichern'
-                  : 'Als eigenes Projekt speichern'}
+                  ? t('app.sharedSaveBrowser')
+                  : t('app.sharedSaveOwnProject')}
               </span>
             </button>
             {sharedSession.target.source === 'github' && sharedSession.resolvedGitHub && (
@@ -3531,26 +3789,26 @@ export function App() {
                 className="px-2.5 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 font-semibold rounded-lg text-[11px] flex items-center gap-1 disabled:opacity-50"
               >
                 <GitHubIcon className="w-3 h-3" />
-                <span>Als GitHub-Projekt</span>
+                <span>{t('app.sharedSaveAsGitHub')}</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => void startLoadingShareTarget(sharedSession.target)}
-              title="Neu vom Link laden"
+              title={t('app.sharedReloadTitle')}
               className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] flex items-center gap-1"
             >
               <RefreshCw className="w-3 h-3" />
-              <span className="hidden sm:inline">Neu laden</span>
+              <span className="hidden sm:inline">{t('app.sharedReload')}</span>
             </button>
             <button
               type="button"
               onClick={() => void exitSharedSession(true)}
-              title="Geteilte Ansicht beenden"
+              title={t('app.sharedExitTitle')}
               className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] flex items-center gap-1"
             >
               <X className="w-3 h-3" />
-              <span>Beenden</span>
+              <span>{t('app.sharedExit')}</span>
             </button>
           </div>
         </div>
@@ -3562,7 +3820,7 @@ export function App() {
           <div className="flex items-center gap-2 min-w-0">
             <Cloud className="w-4 h-4 text-cyan-400 shrink-0" />
             <span className="text-slate-200 truncate">
-              Google-Drive-Sitzung abgelaufen — lokale Änderungen sind sicher zwischengespeichert.
+              {t('app.driveExpiredBanner')}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -3573,7 +3831,7 @@ export function App() {
               className="px-2.5 py-1 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-lg text-[11px] flex items-center gap-1 disabled:opacity-50"
             >
               {isQuickReconnecting && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>{isQuickReconnecting ? 'Verbinde…' : 'Neu verbinden'}</span>
+              <span>{isQuickReconnecting ? t('app.reconnecting') : t('app.reconnect')}</span>
             </button>
             <button
               type="button"
@@ -3592,11 +3850,11 @@ export function App() {
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
             <span className="text-slate-200 truncate">
-              Kein Schreibzugriff auf{' '}
+              {t('app.readOnlyBannerPrefix')}{' '}
               <strong className="font-mono text-amber-200">
                 {activeProjectMeta.github.owner}/{activeProjectMeta.github.repo}
               </strong>{' '}
-              — Änderungen sichern:
+              {t('app.readOnlyBannerSuffix')}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -3611,7 +3869,7 @@ export function App() {
               className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/35 font-semibold rounded-lg text-[11px] flex items-center gap-1"
             >
               <HardDrive className="w-3 h-3" />
-              <span>→ Browser</span>
+              <span>→ {t('common.browser')}</span>
             </button>
             <button
               type="button"
@@ -3624,7 +3882,7 @@ export function App() {
               className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 font-semibold rounded-lg text-[11px] flex items-center gap-1"
             >
               <Cloud className="w-3 h-3" />
-              <span>→ Drive</span>
+              <span>→ {t('common.drive')}</span>
             </button>
             {!activeGitIsOwnRepo && (
               <button
@@ -3635,14 +3893,14 @@ export function App() {
                     setIsGitHubSyncOpen(true);
                     return;
                   }
-                  setHubTransferMessage('Erstelle Fork im eigenen GitHub-Account…');
+                  setHubTransferMessage(translate('app.creatingFork'));
                   void handleForkActiveGitHubRepo(activeProjectId, (txt) =>
                     setHubTransferMessage(txt)
                   )
                     .then(() => setIsGitHubSyncOpen(true))
                     .catch((err: unknown) => {
                       alert(
-                        err instanceof Error ? err.message : 'Fork konnte nicht erstellt werden.'
+                        err instanceof Error ? err.message : translate('app.forkFailed')
                       );
                     })
                     .finally(() => setHubTransferMessage(null));
@@ -3650,13 +3908,13 @@ export function App() {
                 className="px-2.5 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-[11px] flex items-center gap-1 disabled:opacity-50"
               >
                 <GitFork className="w-3 h-3" />
-                <span>Fork anlegen</span>
+                <span>{t('app.createFork')}</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => setDismissedReadOnlyBannerId(activeProjectId)}
-              title="Hinweis ausblenden"
+              title={t('app.dismissNoticeTitle')}
               className="p-1 hover:bg-slate-800 text-slate-400 rounded"
             >
               <X className="w-3.5 h-3.5" />
@@ -3671,13 +3929,13 @@ export function App() {
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
             <div className="text-slate-200 truncate flex items-center gap-1.5">
-              <span className="shrink-0">Fehlende Bibliothek:</span>
+              <span className="shrink-0">{t('app.missingLibraryLabel')}</span>
               <code className="text-amber-300 font-mono font-bold bg-amber-500/20 px-1.5 py-0.5 rounded truncate">
                 {missingIncludes[0]}
               </code>
               {missingIncludes.length > 1 && (
                 <span className="text-[10px] font-mono bg-amber-500/25 text-amber-200 px-1.5 py-0.5 rounded shrink-0">
-                  +{missingIncludes.length - 1} weitere
+                  {t('app.missingLibraryMore', { count: missingIncludes.length - 1 })}
                 </span>
               )}
             </div>
@@ -3699,7 +3957,7 @@ export function App() {
                 <span className="truncate">
                   {isResolvingInclude && resolveProgressText
                     ? resolveProgressText
-                    : 'Aus Web laden'}
+                    : t('app.downloadFromWeb')}
                 </span>
               </button>
             )}
@@ -3708,7 +3966,7 @@ export function App() {
               onClick={() => setIsLibrariesOpen(true)}
               className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px]"
             >
-              Verwalten
+              {t('app.manageLibraries')}
             </button>
             <button
               type="button"
@@ -3833,6 +4091,9 @@ export function App() {
                       isWasmReady={isWasmReady}
                       projectName={activeFileBaseName}
                       companionJsonPath={companionJsonPath}
+                      autoRender={customizerAutoRender}
+                      onAutoRenderChange={handleCustomizerAutoRenderChange}
+                      hasUnrenderedChanges={hasUnrenderedParamChanges}
                       onRender={(overrideVals) =>
                         handleRender(
                           code,
@@ -3935,7 +4196,7 @@ export function App() {
         onReloadRemoteUrls={() => {
           openscadService.clearRemoteUrlCache();
           renderedStlCacheKeyRef.current = '';
-          showToast('Externe URLs werden neu geladen…');
+          showToast(translate('app.toastReloadingUrls'));
           handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
         }}
       />
@@ -3961,17 +4222,17 @@ export function App() {
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-bold text-slate-100">
                   {sharedLoadState.status === 'loading'
-                    ? 'Öffne geteiltes Projekt…'
+                    ? t('app.sharedOverlayLoading')
                     : sharedLoadState.status === 'auth-required'
-                    ? 'Zugriff / Anmeldung erforderlich'
-                    : 'Geteilter Link konnte nicht geladen werden'}
+                    ? t('app.sharedOverlayAuth')
+                    : t('app.sharedOverlayError')}
                 </div>
                 <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
                   {sharedLoadState.target.source === 'github'
                     ? `${sharedLoadState.target.owner}/${sharedLoadState.target.repo}${
                         sharedLoadState.target.ref ? ` @ ${sharedLoadState.target.ref}` : ''
                       }`
-                    : `Google Drive: ${sharedLoadState.target.driveId}`}
+                    : t('app.sharedDriveLabel', { id: sharedLoadState.target.driveId })}
                 </div>
               </div>
             </div>
@@ -3979,14 +4240,28 @@ export function App() {
             {sharedLoadState.status === 'loading' && (
               <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center gap-2.5 text-slate-300">
                 <Loader2 className="w-4 h-4 text-amber-400 animate-spin shrink-0" />
-                <span className="truncate">{sharedLoadState.progressText || 'Lade…'}</span>
+                <span className="truncate">{sharedLoadState.progressText || t('common.loading')}</span>
               </div>
             )}
 
             {sharedLoadState.status === 'auth-required' && sharedLoadState.authError && (
               <div className="space-y-3">
                 <p className="text-slate-300 leading-relaxed bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-                  {sharedLoadState.authError.message}
+                  {(() => {
+                    const authErr = sharedLoadState.authError;
+                    if (authErr.source === 'github') {
+                      return authErr.reason === 'missing_auth'
+                        ? t('shared.authReason.githubMissing')
+                        : t('shared.authReason.githubForbidden');
+                    }
+                    if (authErr.reason === 'no_api_key') {
+                      return t('shared.authReason.driveNoApiKey');
+                    }
+                    if (authErr.reason === 'missing_auth') {
+                      return t('shared.authReason.driveMissingAuth');
+                    }
+                    return t('shared.authReason.driveForbidden');
+                  })()}
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -4014,7 +4289,7 @@ export function App() {
                             showToast(
                               err instanceof Error
                                 ? err.message
-                                : 'Google-Anmeldung fehlgeschlagen.'
+                                : translate('app.googleSignInFailed')
                             );
                             setIsDriveSettingsOpen(true);
                           });
@@ -4022,7 +4297,7 @@ export function App() {
                       className="h-9 px-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
                     >
                       <LogIn className="w-3.5 h-3.5" />
-                      <span>Mit Google anmelden &amp; öffnen</span>
+                      <span>{t('app.signInGoogleAndOpen')}</span>
                     </button>
                   ) : (
                     <button
@@ -4031,7 +4306,7 @@ export function App() {
                       className="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
                     >
                       <GitHubIcon className="w-3.5 h-3.5" />
-                      <span>GitHub-Token hinterlegen</span>
+                      <span>{t('app.enterGitHubToken')}</span>
                     </button>
                   )}
 
@@ -4041,7 +4316,7 @@ export function App() {
                     className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium flex items-center gap-1.5 transition-colors"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Erneut versuchen</span>
+                    <span>{t('common.retry')}</span>
                   </button>
 
                   {sharedLoadState.target.source === 'gdrive' && (
@@ -4050,7 +4325,7 @@ export function App() {
                       onClick={() => setIsDriveSettingsOpen(true)}
                       className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
                     >
-                      Drive-Einstellungen
+                      {t('app.driveSettings')}
                     </button>
                   )}
                 </div>
@@ -4069,7 +4344,7 @@ export function App() {
                     className="h-9 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Erneut versuchen</span>
+                    <span>{t('common.retry')}</span>
                   </button>
                   {sharedLoadState.target.source === 'github' ? (
                     <button
@@ -4077,7 +4352,7 @@ export function App() {
                       onClick={() => setIsGitHubSettingsOpen(true)}
                       className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
                     >
-                      GitHub-Einstellungen
+                      {t('app.githubSettings')}
                     </button>
                   ) : (
                     <button
@@ -4085,7 +4360,7 @@ export function App() {
                       onClick={() => setIsDriveSettingsOpen(true)}
                       className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
                     >
-                      Drive-Einstellungen
+                      {t('app.driveSettings')}
                     </button>
                   )}
                 </div>
@@ -4098,7 +4373,7 @@ export function App() {
                 onClick={() => void exitSharedSession(true)}
                 className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
               >
-                Ohne Link fortfahren
+                {t('app.continueWithoutLink')}
               </button>
             </div>
           </div>
@@ -4118,7 +4393,7 @@ export function App() {
             }`}
           >
             <Code2 className="w-4 h-4" />
-            <span className="text-[10px]">Code</span>
+            <span className="text-[10px]">{t('nav.code')}</span>
           </button>
 
           <button
@@ -4132,10 +4407,11 @@ export function App() {
             }}
             title={
               viewMode === 'split'
-                ? `Anordnung wechseln (aktuell: ${
-                    splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
-                  })`
-                : 'Geteilte Ansicht öffnen (nochmal tippen zum Drehen)'
+                ? t('nav.splitActiveTitle', {
+                    orientation:
+                      splitOrientation === 'stacked' ? t('common.stacked') : t('common.sideBySide')
+                  })
+                : t('nav.splitInactiveTitle')
             }
             className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
               viewMode === 'split'
@@ -4148,7 +4424,7 @@ export function App() {
             ) : (
               <SplitSquareVertical className="w-4 h-4" />
             )}
-            <span className="text-[10px]">Geteilt</span>
+            <span className="text-[10px]">{t('nav.split')}</span>
           </button>
 
           <button
@@ -4161,7 +4437,7 @@ export function App() {
             }`}
           >
             <Box className="w-4 h-4" />
-            <span className="text-[10px]">3D Vorschau</span>
+            <span className="text-[10px]">{t('nav.preview3d')}</span>
           </button>
 
           <button
@@ -4175,10 +4451,11 @@ export function App() {
             }}
             title={
               viewMode === 'customizer'
-                ? `Anordnung wechseln (aktuell: ${
-                    splitOrientation === 'stacked' ? 'Übereinander' : 'Nebeneinander'
-                  })`
-                : 'Customizer mit 3D-Vorschau öffnen (nochmal tippen zum Drehen)'
+                ? t('nav.splitActiveTitle', {
+                    orientation:
+                      splitOrientation === 'stacked' ? t('common.stacked') : t('common.sideBySide')
+                  })
+                : t('nav.customizerInactiveTitle')
             }
             className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all ${
               viewMode === 'customizer'
@@ -4187,7 +4464,7 @@ export function App() {
             }`}
           >
             <Sliders className="w-4 h-4" />
-            <span className="text-[10px]">Customizer</span>
+            <span className="text-[10px]">{t('nav.customizer')}</span>
           </button>
         </nav>
       )}
@@ -4457,6 +4734,7 @@ export function App() {
         projectName={githubConflicts ? githubConflicts.projectName : syncConflicts?.projectName || ''}
         conflicts={githubConflicts ? githubConflicts.items : syncConflicts?.items || []}
         remoteLabel={githubConflicts ? 'GitHub' : 'Google Drive'}
+        remoteKind={githubConflicts ? 'github' : 'gdrive'}
         onClose={() => {
           if (githubConflicts) setGithubConflicts(null);
           else setSyncConflicts(null);

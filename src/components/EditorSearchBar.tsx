@@ -1,6 +1,8 @@
 import React from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, Replace, X } from 'lucide-react';
 import { SearchMatchStats, SearchOptionsState } from '../services/editorSearchUtils';
+import { useI18n } from '../i18n/useI18n';
+import type { TranslationKey } from '../i18n';
 
 interface EditorSearchBarProps {
   isOpen: boolean;
@@ -18,13 +20,24 @@ interface EditorSearchBarProps {
   onClose: () => void;
 }
 
-function formatStatsBadge(searchText: string, stats: SearchMatchStats): string | null {
+function formatStatsBadge(
+  searchText: string,
+  stats: SearchMatchStats,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string,
+  tPlural: (
+    count: number,
+    oneKey: TranslationKey,
+    otherKey: TranslationKey,
+    params?: Record<string, string | number>
+  ) => string
+): string | null {
   if (!searchText) return null;
-  if (!stats.valid) return 'Ungültiger Regex';
+  if (!stats.valid) return t('search.invalidRegex');
   const totalLabel = stats.capped ? '999+' : String(stats.total);
-  if (stats.total === 0) return '0 Treffer';
+  if (stats.total === 0) return t('search.noMatches');
   if (stats.currentIndex > 0) return `${stats.currentIndex} / ${totalLabel}`;
-  return `${totalLabel} Treffer`;
+  if (stats.capped) return t('search.matchOther', { total: totalLabel });
+  return tPlural(stats.total, 'search.matchOne', 'search.matchOther', { total: totalLabel });
 }
 
 export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
@@ -42,9 +55,10 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
   onReplaceAll,
   onClose
 }) => {
+  const { t, tPlural } = useI18n();
   if (!isOpen) return null;
 
-  const badgeText = formatStatsBadge(options.search, stats);
+  const badgeText = formatStatsBadge(options.search, stats, t, tPlural);
   const canNavigate = stats.valid && stats.total > 0;
   const canReplace = stats.valid && stats.total > 0;
 
@@ -84,7 +98,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
   return (
     <div
       role="search"
-      aria-label="Suchen und Ersetzen"
+      aria-label={t('search.ariaLabel')}
       onKeyDown={handleContainerKeyDown}
       className="bg-slate-900 border-b border-slate-800 px-2 py-1.5 space-y-1.5 shrink-0 select-none text-xs"
     >
@@ -94,7 +108,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
           type="button"
           onClick={onToggleReplace}
           aria-expanded={showReplace}
-          title="Ersetzen ein-/ausblenden"
+          title={t('search.toggleReplaceTitle')}
           className="w-7 h-8 rounded-lg bg-slate-800/70 hover:bg-slate-800 text-slate-300 flex items-center justify-center shrink-0 transition-colors"
         >
           {showReplace ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
@@ -113,8 +127,8 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
                 else onFindNext();
               }
             }}
-            placeholder="Suchen…"
-            aria-label="Suchen"
+            placeholder={t('search.searchPlaceholder')}
+            aria-label={t('search.searchAria')}
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
@@ -142,7 +156,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
             type="button"
             aria-pressed={options.caseSensitive}
             onClick={() => toggleFlag('caseSensitive')}
-            title="Groß-/Kleinschreibung beachten"
+            title={t('search.caseSensitiveTitle')}
             className={`h-8 px-2 rounded-lg font-mono text-[11px] font-semibold border transition-colors ${
               options.caseSensitive
                 ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
@@ -155,7 +169,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
             type="button"
             aria-pressed={options.wholeWord}
             onClick={() => toggleFlag('wholeWord')}
-            title="Ganzes Wort"
+            title={t('search.wholeWordTitle')}
             className={`h-8 px-2 rounded-lg font-mono text-[11px] font-semibold border transition-colors ${
               options.wholeWord
                 ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
@@ -168,7 +182,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
             type="button"
             aria-pressed={options.regexp}
             onClick={() => toggleFlag('regexp')}
-            title="Regulärer Ausdruck"
+            title={t('search.regexTitle')}
             className={`h-8 px-2 rounded-lg font-mono text-[11px] font-semibold border transition-colors ${
               options.regexp
                 ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
@@ -182,7 +196,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
             type="button"
             onClick={onFindPrev}
             disabled={!canNavigate}
-            title="Vorheriger Treffer (Shift+F3)"
+            title={t('search.prevMatchTitle')}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             <ChevronUp className="w-4 h-4" />
@@ -191,7 +205,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
             type="button"
             onClick={onFindNext}
             disabled={!canNavigate}
-            title="Nächster Treffer (F3)"
+            title={t('search.nextMatchTitle')}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             <ChevronDown className="w-4 h-4" />
@@ -199,7 +213,7 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
           <button
             type="button"
             onClick={onClose}
-            title="Schließen (Esc)"
+            title={t('search.closeTitle')}
             className="w-8 h-8 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 flex items-center justify-center transition-colors"
           >
             <X className="w-4 h-4" />
@@ -226,8 +240,8 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
                 else onReplaceNext();
               }
             }}
-            placeholder="Ersetzen durch…"
-            aria-label="Ersetzen durch"
+            placeholder={t('search.replacePlaceholder')}
+            aria-label={t('search.replaceAria')}
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
@@ -239,19 +253,19 @@ export const EditorSearchBar: React.FC<EditorSearchBarProps> = ({
               type="button"
               onClick={onReplaceNext}
               disabled={!canReplace}
-              title="Aktuellen Treffer ersetzen (Enter)"
+              title={t('search.replaceNextTitle')}
               className="h-8 px-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
-              Ersetzen
+              {t('search.replaceButton')}
             </button>
             <button
               type="button"
               onClick={onReplaceAll}
               disabled={!canReplace}
-              title="Alle Treffer ersetzen (Ctrl+Enter)"
+              title={t('search.replaceAllTitle')}
               className="h-8 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
-              Alle
+              {t('search.replaceAllButton')}
             </button>
           </div>
         </div>

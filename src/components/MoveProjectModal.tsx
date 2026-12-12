@@ -13,6 +13,8 @@ import { GitHubIcon } from './GitHubIcon';
 import { ProjectStorageType } from '../services/libraryStorage';
 import { MoveProgress, ProjectListItem } from '../services/projectRepository';
 import { DriveAuthState, GoogleDriveConfig } from '../services/googleDrive';
+import type { TranslationKey } from '../i18n';
+import { useI18n } from '../i18n/useI18n';
 
 interface MoveProjectModalProps {
   isOpen: boolean;
@@ -29,24 +31,35 @@ interface MoveProjectModalProps {
   ) => Promise<void>;
 }
 
-function getStageLabel(progress: MoveProgress): string {
+function getStageLabel(
+  progress: MoveProgress,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string
+): string {
   switch (progress.stage) {
     case 'preparing':
-      return 'Bereite Übertragung vor...';
+      return t('move.stagePreparing');
     case 'pulling':
       return progress.currentFile
-        ? `Lade ${progress.currentFile} (${progress.done}/${progress.total})`
-        : `Lade Dateien aus Google Drive (${progress.done}/${progress.total})...`;
+        ? t('move.stagePullingFile', {
+            file: progress.currentFile,
+            done: progress.done,
+            total: progress.total
+          })
+        : t('move.stagePulling', { done: progress.done, total: progress.total });
     case 'uploading':
       return progress.currentFile
-        ? `Lade hoch: ${progress.currentFile} (${progress.done}/${progress.total})`
-        : `Lade Dateien nach Google Drive hoch (${progress.done}/${progress.total})...`;
+        ? t('move.stageUploadingFile', {
+            file: progress.currentFile,
+            done: progress.done,
+            total: progress.total
+          })
+        : t('move.stageUploading', { done: progress.done, total: progress.total });
     case 'verifying':
-      return 'Prüfe Vollständigkeit der Übertragung...';
+      return t('move.stageVerifying');
     case 'cleaning':
-      return 'Verschiebe alten Drive-Ordner in den Papierkorb...';
+      return t('move.stageCleaning');
     case 'done':
-      return 'Abgeschlossen!';
+      return t('move.stageDone');
   }
 }
 
@@ -60,6 +73,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
   onOpenDriveSettings,
   onConfirmMove
 }) => {
+  const { t } = useI18n();
   const [targetName, setTargetName] = useState('');
   const [targetChoice, setTargetChoice] = useState<'browser' | 'gdrive'>('browser');
   const [keepCopy, setKeepCopy] = useState(false);
@@ -117,7 +131,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
       });
       onClose();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Verschieben fehlgeschlagen.');
+      setErrorMsg(err instanceof Error ? err.message : t('move.errorFallback'));
     } finally {
       setIsMoving(false);
     }
@@ -130,7 +144,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
           <div className="flex items-center gap-2 text-slate-100 font-semibold text-sm">
             <ArrowLeftRight className="w-4 h-4 text-cyan-400" />
-            <span>Speicherort wechseln</span>
+            <span>{t('move.title')}</span>
           </div>
           <button
             type="button"
@@ -164,13 +178,13 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                 )}
               </div>
               <div className="min-w-0">
-                <div className="text-[10px] text-slate-500 uppercase font-mono">Von</div>
+                <div className="text-[10px] text-slate-500 uppercase font-mono">{t('move.from')}</div>
                 <div className="text-xs font-semibold text-slate-200 truncate">
                   {sourceStorage === 'gdrive'
-                    ? 'Google Drive'
+                    ? t('common.googleDrive')
                     : sourceStorage === 'github'
-                    ? 'GitHub (lokal)'
-                    : 'Browser'}
+                    ? t('move.githubLocal')
+                    : t('common.browser')}
                 </div>
               </div>
             </div>
@@ -192,9 +206,9 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                 )}
               </div>
               <div className="min-w-0">
-                <div className="text-[10px] text-slate-500 uppercase font-mono">Nach</div>
+                <div className="text-[10px] text-slate-500 uppercase font-mono">{t('move.to')}</div>
                 <div className="text-xs font-semibold text-slate-100 truncate">
-                  {targetStorage === 'gdrive' ? 'Google Drive' : 'Browser'}
+                  {targetStorage === 'gdrive' ? t('common.googleDrive') : t('common.browser')}
                 </div>
               </div>
             </div>
@@ -213,7 +227,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                 }`}
               >
                 <HardDrive className="w-3.5 h-3.5" />
-                <span>Browser-Speicher</span>
+                <span>{t('common.browserStorage')}</span>
               </button>
               <button
                 type="button"
@@ -226,14 +240,14 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                 }`}
               >
                 <Cloud className="w-3.5 h-3.5" />
-                <span>Google Drive</span>
+                <span>{t('common.googleDrive')}</span>
               </button>
             </div>
           )}
 
           {targetStorage === 'gdrive' && driveConfig.rootFolderName && (
             <div className="text-[11px] text-slate-400">
-              Zielordner in Google Drive:{' '}
+              {t('move.targetFolderDrive')}{' '}
               <span className="text-cyan-300 font-mono">
                 /{driveConfig.rootFolderName}/{targetName || project.name}
               </span>
@@ -243,7 +257,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
           {/* Target Project Name */}
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">
-              Projektname am Zielort
+              {t('move.targetNameLabel')}
             </label>
             <input
               type="text"
@@ -265,16 +279,16 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
             />
             <div className="text-xs">
               <div className="font-medium text-slate-200">
-                Kopie am bisherigen Speicherort behalten
+                {t('move.keepCopyLabel')}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
                 {keepCopy
-                  ? 'Erstellt eine unabhängige Kopie am Zielort.'
+                  ? t('move.keepCopyDescKeep')
                   : sourceStorage === 'gdrive'
-                  ? 'Nach erfolgreichem Download wird der alte Drive-Ordner in den Google-Drive-Papierkorb verschoben.'
+                  ? t('move.keepCopyDescFromDrive')
                   : sourceStorage === 'github'
-                  ? 'Löst nur die lokale GitHub-Verknüpfung in WebSCAD — das GitHub-Repository bleibt vollständig erhalten.'
-                  : 'Nach vollständig verifiziertem Upload wird das Projekt als Google-Drive-Projekt geführt.'}
+                  ? t('move.keepCopyDescFromGitHub')
+                  : t('move.keepCopyDescToDrive')}
               </div>
             </div>
           </label>
@@ -287,9 +301,9 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                 <span>
                   {targetStorage === 'gdrive'
                     ? !driveAuth.isSignedIn
-                      ? 'Bitte zuerst mit Google Drive verbinden.'
-                      : 'Bitte zuerst einen Basisordner in Google Drive wählen.'
-                    : 'Zum Verschieben aus Google Drive ist eine aktive Anmeldung nötig. Alternativ kannst du „Kopie behalten“ aktivieren.'}
+                      ? t('move.warnSignIn')
+                      : t('move.warnSelectRoot')
+                    : t('move.warnNeedAuthFromDrive')}
                 </span>
               </div>
               <button
@@ -301,7 +315,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
                 className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] inline-flex items-center gap-1.5"
               >
                 <Settings className="w-3.5 h-3.5" />
-                <span>Google-Drive-Einstellungen öffnen</span>
+                <span>{t('move.openDriveSettings')}</span>
               </button>
             </div>
           )}
@@ -310,7 +324,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
           {isMoving && progress && (
             <div className="p-3 rounded-xl bg-slate-950 border border-cyan-500/30 space-y-2">
               <div className="flex items-center justify-between text-xs text-cyan-200">
-                <span className="truncate pr-2">{getStageLabel(progress)}</span>
+                <span className="truncate pr-2">{getStageLabel(progress, t)}</span>
                 <span className="font-mono shrink-0">{percent}%</span>
               </div>
               <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -338,7 +352,7 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
               disabled={isMoving}
               className="h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium disabled:opacity-40"
             >
-              Abbrechen
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
@@ -348,10 +362,10 @@ export const MoveProjectModal: React.FC<MoveProjectModalProps> = ({
               {isMoving && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>
                 {isMoving
-                  ? 'Übertrage...'
+                  ? t('move.moving')
                   : keepCopy
-                  ? 'Kopie erstellen'
-                  : 'Jetzt verschieben'}
+                  ? t('move.submitCopy')
+                  : t('move.submitMove')}
               </span>
             </button>
           </div>

@@ -1,5 +1,6 @@
 import { ProjectFileContent, isSupportedProjectFile } from './projectUtils';
 import { DriveFileRef } from './libraryStorage';
+import { t } from '../i18n';
 
 export interface GoogleDriveConfig {
   clientId: string;
@@ -73,7 +74,7 @@ export interface DriveAuthState {
 }
 
 export class DriveAuthError extends Error {
-  constructor(message = 'Google-Drive-Sitzung abgelaufen. Bitte erneut anmelden.') {
+  constructor(message = t('driveApi.authDefault')) {
     super(message);
     this.name = 'DriveAuthError';
   }
@@ -252,9 +253,7 @@ export function checkOAuthOriginCompatibility(origin?: string): {
   return {
     compatible: false,
     origin: resolved,
-    reason:
-      `Google OAuth erlaubt kein unverschlüsseltes HTTP auf "${resolved}". ` +
-      `Nutze http://localhost:4173 oder stelle WebSCAD per "tailscale serve --bg 4173" über HTTPS bereit.`
+    reason: t('driveApi.originInsecure', { origin: resolved })
   };
 }
 
@@ -516,7 +515,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
 
   private async ensureGisLoaded(): Promise<void> {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
-      throw new Error('Google Sign-In ist nur im Browser verfügbar.');
+      throw new Error(t('driveApi.browserOnly'));
     }
     if (this.getLoadedOauth2()) return;
     if (this.gisLoadPromise) return this.gisLoadPromise;
@@ -550,9 +549,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
       };
 
       const timer = setTimeout(() => {
-        fail(
-          'Zeitüberschreitung beim Laden des Google-Anmeldeskripts (accounts.google.com). Prüfe Internetverbindung oder Blocker.'
-        );
+        fail(t('driveApi.gisTimeout'));
       }, GIS_LOAD_TIMEOUT_MS);
 
       script.onload = () => {
@@ -564,15 +561,11 @@ export class GoogleDriveClient implements DriveApiAdapter {
           resolve();
           return;
         }
-        fail(
-          'Google-Anmeldeskript wurde geladen, aber Google OAuth ist nicht verfügbar (evtl. durch Blocker eingeschränkt).'
-        );
+        fail(t('driveApi.gisUnavailable'));
       };
 
       script.onerror = () => {
-        fail(
-          'Google-Anmeldeskript (accounts.google.com) konnte nicht geladen werden (Offline oder Werbe-/Tracking-Blocker?).'
-        );
+        fail(t('driveApi.gisBlocked'));
       };
 
       document.head.appendChild(script);
@@ -597,7 +590,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
         if (settled) return;
         settled = true;
         cleanup();
-        reject(new DriveAuthError('Google-Anmeldung abgebrochen.'));
+        reject(new DriveAuthError(t('driveApi.signInCancelled')));
       };
 
       const cleanup = () => {
@@ -611,11 +604,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
         if (settled) return;
         settled = true;
         cleanup();
-        reject(
-          new DriveAuthError(
-            'Zeitüberschreitung bei der Google-Anmeldung. Bitte erneut versuchen.'
-          )
-        );
+        reject(new DriveAuthError(t('driveApi.signInTimeout')));
       }, SIGN_IN_TIMEOUT_MS);
 
       this.cancelActiveTokenRequest = cancelFn;
@@ -633,7 +622,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
             if (resp.error || !resp.access_token) {
               reject(
                 new DriveAuthError(
-                  resp.error_description || resp.error || 'Google-Anmeldung fehlgeschlagen.'
+                  resp.error_description || resp.error || t('driveApi.signInFailed')
                 )
               );
               return;
@@ -648,13 +637,13 @@ export class GoogleDriveClient implements DriveApiAdapter {
             if (settled) return;
             settled = true;
             cleanup();
-            let message = err?.message || 'Google-Anmeldung abgebrochen.';
+            let message = err?.message || t('driveApi.signInCancelled');
             if (err?.type === 'popup_closed') {
-              message = 'Google-Anmeldefenster wurde geschlossen.';
+              message = t('driveApi.popupClosed');
             } else if (err?.type === 'popup_failed_to_open') {
               message = loadedDuringClick
-                ? 'Google-Anmeldeskript wurde gerade erst geladen – bitte noch einmal auf „Mit Google anmelden“ tippen.'
-                : 'Das Google-Anmeldefenster wurde vom Browser blockiert. Bitte Pop-ups für diese Seite erlauben und erneut versuchen.';
+                ? t('driveApi.gisJustLoadedRetry')
+                : t('driveApi.popupBlocked');
             }
             reject(new DriveAuthError(message));
           }
@@ -677,7 +666,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
   public async signIn(options: boolean | DriveSignInOptions = true): Promise<DriveUserInfo> {
     const originCheck = checkOAuthOriginCompatibility();
     if (!originCheck.compatible) {
-      throw new Error(originCheck.reason || 'Aktuelle URL wird von Google OAuth nicht unterstützt.');
+      throw new Error(originCheck.reason || t('driveApi.originUnsupported'));
     }
 
     const interactive = typeof options === 'boolean' ? options : (options?.interactive ?? true);
@@ -687,7 +676,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
     const cfg = this.getConfig();
     const effectiveClientId = this.getEffectiveClientId(cfg);
     if (!effectiveClientId) {
-      throw new Error('Bitte zuerst eine Google OAuth Client-ID in den Drive-Einstellungen eintragen.');
+      throw new Error(t('driveApi.missingClientId'));
     }
 
     const rawHint = (cfg.lastUserEmail || '').trim();
@@ -702,7 +691,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
       oauth2 = this.getLoadedOauth2();
     }
     if (!oauth2) {
-      throw new Error('Google OAuth Client nicht verfügbar.');
+      throw new Error(t('driveApi.clientUnavailable'));
     }
 
     const tokenData = await this.requestTokenInteractive(
@@ -748,7 +737,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
 
   private getAccessToken(): string {
     if (!this.isSignedIn() || !this.tokenSession) {
-      throw new DriveAuthError('Nicht bei Google Drive angemeldet oder Sitzung abgelaufen.');
+      throw new DriveAuthError(t('driveApi.notSignedIn'));
     }
     return this.tokenSession.accessToken;
   }
@@ -768,7 +757,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
 
       if (res.status === 401) {
         this.writeTokenSession(null);
-        throw new DriveAuthError('Google-Drive-Sitzung abgelaufen. Bitte erneut anmelden.');
+        throw new DriveAuthError(t('driveApi.authDefault'));
       }
 
       if ((res.status === 429 || res.status >= 500) && attempt < retries) {
@@ -788,7 +777,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
           // Keep raw text
         }
         throw new DriveApiError(
-          `Google Drive API Fehler (${res.status}): ${detail || res.statusText}`,
+          t('driveApi.apiError', { status: res.status, detail: detail || res.statusText }),
           res.status
         );
       }
@@ -809,7 +798,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
 
     const apiKey = this.getEffectiveApiKey();
     if (!apiKey) {
-      throw new DriveApiError('Kein Google Drive API-Key konfiguriert.', 401);
+      throw new DriveApiError(t('driveApi.missingApiKey'), 401);
     }
     const sep = url.includes('?') ? '&' : '?';
     const authedUrl = `${url}${sep}key=${encodeURIComponent(apiKey)}`;
@@ -835,7 +824,7 @@ export class GoogleDriveClient implements DriveApiAdapter {
           // Keep raw text
         }
         throw new DriveApiError(
-          `Google Drive API Fehler (${res.status}): ${detail || res.statusText}`,
+          t('driveApi.apiError', { status: res.status, detail: detail || res.statusText }),
           res.status
         );
       }
@@ -857,12 +846,13 @@ export class GoogleDriveClient implements DriveApiAdapter {
         user?: { emailAddress?: string; displayName?: string };
       };
       return {
-        email: data.user?.emailAddress || 'Google-Konto',
-        displayName: data.user?.displayName || data.user?.emailAddress || 'Verbunden'
+        email: data.user?.emailAddress || t('driveApi.userAccountFallback'),
+        displayName:
+          data.user?.displayName || data.user?.emailAddress || t('driveApi.userConnectedFallback')
       };
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === 'AbortError') {
-        throw new Error('Zeitüberschreitung beim Abrufen des Google-Kontos.');
+        throw new Error(t('driveApi.userFetchTimeout'));
       }
       throw err;
     } finally {

@@ -29,6 +29,7 @@ import {
   parseFontMetadata,
   sanitizeFontPath
 } from '../services/fontUtils';
+import { useI18n } from '../i18n/useI18n';
 
 interface LibrariesModalProps {
   isOpen: boolean;
@@ -56,6 +57,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
   onLibrariesChanged,
   onFontsChanged
 }) => {
+  const { t, tPlural } = useI18n();
   const [activeTab, setActiveTab] = useState<'libraries' | 'fonts'>(initialTab);
   const [libraries, setLibraries] = useState<StoredLibraryFile[]>([]);
   const [fonts, setFonts] = useState<StoredFontFile[]>([]);
@@ -77,7 +79,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
     for (const [path, content] of Object.entries(projectFiles)) {
       if (!isFontFile(path)) continue;
       if (content instanceof Uint8Array) {
-        const meta = parseFontMetadata(content, path);
+        const meta = parseFontMetadata(content, path, t('fonts.unknownFont'));
         items.push({
           path,
           family: meta.family,
@@ -87,7 +89,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
           size: content.byteLength
         });
       } else {
-        const meta = parseFontMetadata(new Uint8Array(0), path);
+        const meta = parseFontMetadata(new Uint8Array(0), path, t('fonts.unknownFont'));
         items.push({
           path,
           family: meta.family,
@@ -99,7 +101,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
     }
     items.sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base' }));
     return items;
-  }, [projectFiles]);
+  }, [projectFiles, t]);
 
   const loadAll = async () => {
     setIsLoading(true);
@@ -208,7 +210,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
       await loadAll();
       onLibrariesChanged();
     } catch (err: any) {
-      setErrorMsg(`Fehler beim Laden: ${err.message}`);
+      setErrorMsg(t('libraries.loadError', { error: err.message }));
     } finally {
       setInstallingName(null);
     }
@@ -263,8 +265,8 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
       if (fontCandidates.length === 0) {
         setErrorMsg(
           isFolder
-            ? 'Keine .ttf-, .otf- oder .ttc-Schriftdateien im ausgewählten Ordner gefunden.'
-            : 'Nur TrueType/OpenType-Schriftdateien (.ttf, .otf, .ttc) werden von OpenSCAD unterstützt.'
+            ? t('libraries.fontNoFolderFiles')
+            : t('libraries.fontOnlyTrueType')
         );
         return;
       }
@@ -280,7 +282,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
         const rawPath = file.webkitRelativePath || file.name;
         const cleanPath = sanitizeFontPath(rawPath) || file.name;
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const meta = parseFontMetadata(bytes, cleanPath);
+        const meta = parseFontMetadata(bytes, cleanPath, t('fonts.unknownFont'));
         if (!meta.isValidFont) {
           invalidNames.push(file.name);
           continue;
@@ -296,15 +298,15 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
 
       if (invalidNames.length > 0) {
         setErrorMsg(
-          `Ungültige oder beschädigte Schriftdatei${invalidNames.length > 1 ? 'en' : ''}: ${invalidNames.join(', ')}`
+          tPlural(invalidNames.length, 'libraries.invalidFontOne', 'libraries.invalidFontOther', {
+            names: invalidNames.join(', ')
+          })
         );
       } else if (!isFolder && fontCandidates.length < files.length) {
-        setErrorMsg(
-          'Einige nicht unterstützte Dateien wurden übersprungen (nur .ttf, .otf, .ttc).'
-        );
+        setErrorMsg(t('libraries.skippedUnsupportedFonts'));
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Schriftarten konnten nicht importiert werden.');
+      setErrorMsg(err?.message || t('libraries.importFontsError'));
     } finally {
       setIsLoading(false);
     }
@@ -316,7 +318,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
       <button
         type="button"
         onClick={() => handleCopySpec(spec, key)}
-        title={`"${spec}" für font = "..." kopieren`}
+        title={t('libraries.copyFontSpecTitle', { spec })}
         className={`px-2 py-1 rounded-lg border font-mono text-[10px] flex items-center gap-1 shrink-0 transition-colors active:scale-95 ${
           isCopied
             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
@@ -348,7 +350,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
             ) : (
               <BookOpen className="w-4 h-4 text-amber-400" />
             )}
-            <span>Bibliotheken & Schriftarten</span>
+            <span>{t('libraries.title')}</span>
           </div>
           <button
             type="button"
@@ -375,7 +377,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
               }`}
             >
               <BookOpen className="w-3.5 h-3.5 shrink-0" />
-              <span>Bibliotheken</span>
+              <span>{t('libraries.tabLibraries')}</span>
               <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-300">
                 {libraries.length}
               </span>
@@ -393,7 +395,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
               }`}
             >
               <Type className="w-3.5 h-3.5 shrink-0" />
-              <span>Schriftarten</span>
+              <span>{t('libraries.tabFonts')}</span>
               <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-300">
                 {totalFontCount}
               </span>
@@ -462,7 +464,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                   className="flex-1 h-10 p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/60 flex items-center justify-center gap-2 active:scale-95 transition-transform"
                 >
                   <Plus className="w-4 h-4 text-amber-400" />
-                  <span>Lokale .scad wählen</span>
+                  <span>{t('libraries.chooseLocalScad')}</span>
                 </button>
                 <button
                   type="button"
@@ -470,14 +472,14 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                   className="flex-1 h-10 p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/60 flex items-center justify-center gap-2 active:scale-95 transition-transform"
                 >
                   <FolderPlus className="w-4 h-4 text-cyan-400" />
-                  <span>Ordner importieren</span>
+                  <span>{t('libraries.importFolder')}</span>
                 </button>
               </div>
 
               {/* Popular Community Libraries */}
               <div className="space-y-2">
                 <div className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] font-mono">
-                  Beliebte Community-Bibliotheken (1-Klick)
+                  {t('libraries.popularHeading')}
                 </div>
                 <div className="grid grid-cols-1 gap-2">
                   {KNOWN_LIBRARIES.map((lib) => {
@@ -497,12 +499,12 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                             {isInstalled && (
                               <span className="text-[10px] bg-emerald-500/15 text-emerald-400 px-1.5 py-0.5 rounded flex items-center gap-1">
                                 <Check className="w-3 h-3" />
-                                <span>Installiert</span>
+                                <span>{t('libraries.installedBadge')}</span>
                               </span>
                             )}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                            {lib.description}
+                            {t(lib.descriptionKey)}
                           </div>
                         </div>
 
@@ -518,7 +520,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                             ) : (
                               <Download className="w-3.5 h-3.5" />
                             )}
-                            <span>Laden</span>
+                            <span>{t('libraries.download')}</span>
                           </button>
                         ) : (
                           <button
@@ -527,7 +529,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                             disabled={isBusy}
                             className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-[11px] shrink-0"
                           >
-                            {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Aktualisieren'}
+                            {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : t('libraries.update')}
                           </button>
                         )}
                       </div>
@@ -539,14 +541,14 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
               {/* Custom GitHub Repo Input */}
               <div className="space-y-1.5">
                 <div className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] font-mono">
-                  Beliebiges GitHub Repository nachladen
+                  {t('libraries.customRepoHeading')}
                 </div>
                 <div className="flex gap-2">
                   <div className="relative flex-1">
                     <Globe className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-500" />
                     <input
                       type="text"
-                      placeholder="z. B. SebiTimeWaster/Chamfers-for-OpenSCAD/Chamfer.scad"
+                      placeholder={t('libraries.customRepoPlaceholder')}
                       value={customRepo}
                       onChange={(e) => setCustomRepo(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-2 py-1.5 text-slate-200 text-xs focus:outline-none focus:border-amber-500"
@@ -563,7 +565,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                     ) : (
                       <Download className="w-3.5 h-3.5" />
                     )}
-                    <span>Laden</span>
+                    <span>{t('libraries.download')}</span>
                   </button>
                 </div>
               </div>
@@ -572,16 +574,16 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
               <div className="space-y-2 pt-2 border-t border-slate-800">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] font-mono">
-                    Installierte Dateien ({libraries.length})
+                    {t('libraries.installedFilesHeading', { count: libraries.length })}
                   </span>
                   <span className="text-[10px] text-slate-500">
-                    Im Offline-Speicher (IndexedDB)
+                    {t('libraries.offlineStorageHint')}
                   </span>
                 </div>
 
                 {libraries.length === 0 ? (
                   <div className="p-4 text-center text-slate-500 italic bg-slate-950/40 rounded-xl">
-                    Noch keine Bibliotheken hinterlegt.
+                    {t('libraries.emptyLibraries')}
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-48 overflow-y-auto">
@@ -599,7 +601,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handleDeleteLibrary(item.path)}
-                          title="Löschen"
+                          title={t('common.delete')}
                           className="p-1 hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 rounded transition-colors shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -625,7 +627,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                   ) : (
                     <Plus className="w-4 h-4 text-emerald-400" />
                   )}
-                  <span>Schriftdatei wählen (.ttf/.otf)</span>
+                  <span>{t('libraries.chooseFontFile')}</span>
                 </button>
                 <button
                   type="button"
@@ -634,7 +636,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                   className="flex-1 h-10 p-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700/60 flex items-center justify-center gap-2 active:scale-95 transition-transform"
                 >
                   <FolderPlus className="w-4 h-4 text-cyan-400" />
-                  <span>Schrift-Ordner</span>
+                  <span>{t('libraries.chooseFontFolder')}</span>
                 </button>
               </div>
 
@@ -643,16 +645,15 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                 <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <p>
-                    Importierte <code className="text-slate-200">.ttf</code>-,{' '}
-                    <code className="text-slate-200">.otf</code>- und{' '}
-                    <code className="text-slate-200">.ttc</code>-Dateien werden lokal im Browser
-                    (IndexedDB) gespeichert und stehen in allen Projekten über{' '}
-                    <code className="text-amber-300">text(..., font = "...")</code> bereit.
+                    {t('libraries.fontInfoMainBefore')}{' '}
+                    <code className="text-slate-200">.ttf</code>,{' '}
+                    <code className="text-slate-200">.otf</code> {t('libraries.fontInfoMainMiddle')}{' '}
+                    <code className="text-slate-200">.ttc</code>{' '}
+                    {t('libraries.fontInfoMainAfter')}{' '}
+                    <code className="text-amber-300">text(..., font = "...")</code>.
                   </p>
                   <p className="text-slate-500">
-                    Tipp: Schriften direkt im Projektordner werden ebenfalls automatisch geladen (ideal
-                    für Google Drive & Mobilgeräte). Für fette/kursive Schnitte einfach die
-                    entsprechenden Schnitte mit importieren.
+                    {t('libraries.fontInfoTip')}
                   </p>
                 </div>
               </div>
@@ -661,14 +662,14 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] font-mono">
-                    Eigene Schriftarten ({fonts.length})
+                    {t('libraries.userFontsHeading', { count: fonts.length })}
                   </span>
-                  <span className="text-[10px] text-slate-500">Global in IndexedDB</span>
+                  <span className="text-[10px] text-slate-500">{t('libraries.globalIndexedDb')}</span>
                 </div>
 
                 {fonts.length === 0 ? (
                   <div className="p-4 text-center text-slate-500 italic bg-slate-950/40 rounded-xl">
-                    Noch keine eigenen Schriftarten importiert.
+                    {t('libraries.emptyFonts')}
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-52 overflow-y-auto">
@@ -689,7 +690,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                               </span>
                               {item.altFamily && (
                                 <span
-                                  title="Alternativer Familienname (Name ID 1)"
+                                  title={t('libraries.altFamilyTitle')}
                                   className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300"
                                 >
                                   {item.altFamily}
@@ -697,7 +698,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                               )}
                               {item.faceCount && item.faceCount > 1 && (
                                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300">
-                                  {item.faceCount} Schnitte
+                                  {t('libraries.faceCount', { count: item.faceCount })}
                                 </span>
                               )}
                             </div>
@@ -711,7 +712,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteFont(item.path)}
-                              title="Schriftart löschen"
+                              title={t('libraries.deleteFontTitle')}
                               className="p-1.5 hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 rounded-lg transition-colors shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -729,9 +730,9 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                 <div className="space-y-2 pt-2 border-t border-slate-800">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] font-mono">
-                      Schriftarten im aktuellen Projekt ({projectFontItems.length})
+                      {t('libraries.projectFontsHeading', { count: projectFontItems.length })}
                     </span>
-                    <span className="text-[10px] text-cyan-400">Automatisch aktiv</span>
+                    <span className="text-[10px] text-cyan-400">{t('libraries.autoActive')}</span>
                   </div>
                   <div className="space-y-1.5 max-h-40 overflow-y-auto">
                     {projectFontItems.map((item) => {
@@ -765,7 +766,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
               {/* Built-in Fallback Fonts */}
               <div className="space-y-2 pt-2 border-t border-slate-800">
                 <div className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] font-mono">
-                  Standard-Schriftarten (Eingebaut)
+                  {t('libraries.builtinFontsHeading')}
                 </div>
                 {BUILTIN_FONT_FAMILIES.map((builtin) => (
                   <div
@@ -775,7 +776,7 @@ export const LibrariesModal: React.FC<LibrariesModalProps> = ({
                     <div className="min-w-0">
                       <div className="font-semibold text-slate-200">{builtin.family}</div>
                       <div className="text-[10px] text-slate-500 mt-0.5">
-                        {builtin.styles.join(' • ')} (Standard-Fallback)
+                        {builtin.styles.join(' • ')} {t('libraries.defaultFallback')}
                       </div>
                     </div>
                     {renderCopySpecPill(builtin.family, `builtin:${builtin.family}`)}

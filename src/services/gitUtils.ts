@@ -1,5 +1,4 @@
-import { ProjectFileContent } from './projectUtils';
-import { normalizeRelativePath } from './fileTreeUtils';
+import { ProjectFileContent, normalizeRelativePath } from './projectUtils';
 
 export type GitFileChangeStatus = 'added' | 'modified' | 'deleted';
 
@@ -296,6 +295,24 @@ function splitDiffLines(text: string): string[] {
   return lines;
 }
 
+export interface UnifiedDiffLabels {
+  moreAddedHidden: (count: number) => string;
+  moreRemovedHidden: (count: number) => string;
+  unchangedBefore: (count: number) => string;
+  moreRemoved: (count: number) => string;
+  moreAdded: (count: number) => string;
+  moreDiffHidden: (count: number) => string;
+}
+
+const DEFAULT_DIFF_LABELS: UnifiedDiffLabels = {
+  moreAddedHidden: (count) => `… ${count} more added lines hidden`,
+  moreRemovedHidden: (count) => `… ${count} more removed lines hidden`,
+  unchangedBefore: (count) => `… ${count} unchanged lines before …`,
+  moreRemoved: (count) => `… ${count} more removed lines …`,
+  moreAdded: (count) => `… ${count} more added lines …`,
+  moreDiffHidden: (count) => `… ${count} more diff lines hidden`
+};
+
 /**
  * Computes a compact unified-style text diff with context lines.
  * Falls back gracefully for very large files to keep UI responsive on mobile devices.
@@ -303,7 +320,8 @@ function splitDiffLines(text: string): string[] {
 export function computeUnifiedTextDiff(
   oldText: string,
   newText: string,
-  contextLines = 3
+  contextLines = 3,
+  labels: UnifiedDiffLabels = DEFAULT_DIFF_LABELS
 ): UnifiedDiffResult {
   const oldLines = splitDiffLines(oldText);
   const newLines = splitDiffLines(newText);
@@ -324,7 +342,7 @@ export function computeUnifiedTextDiff(
     if (truncated) {
       lines.push({
         type: 'info',
-        text: `… ${newLines.length - maxPreview} weitere hinzugefügte Zeilen ausgeblendet`
+        text: labels.moreAddedHidden(newLines.length - maxPreview)
       });
     }
     return { lines, truncated, additions: newLines.length, deletions: 0 };
@@ -342,7 +360,7 @@ export function computeUnifiedTextDiff(
     if (truncated) {
       lines.push({
         type: 'info',
-        text: `… ${oldLines.length - maxPreview} weitere entfernte Zeilen ausgeblendet`
+        text: labels.moreRemovedHidden(oldLines.length - maxPreview)
       });
     }
     return { lines, truncated, additions: 0, deletions: oldLines.length };
@@ -378,19 +396,19 @@ export function computeUnifiedTextDiff(
     const maxSlice = 150;
     const lines: DiffLine[] = [];
     if (prefix > 0) {
-      lines.push({ type: 'info', text: `… ${prefix} unveränderte Zeilen davor …` });
+      lines.push({ type: 'info', text: labels.unchangedBefore(prefix) });
     }
     for (let i = 0; i < Math.min(m, maxSlice); i++) {
       lines.push({ type: 'remove', text: midOld[i], oldLine: prefix + i + 1 });
     }
     if (m > maxSlice) {
-      lines.push({ type: 'info', text: `… ${m - maxSlice} weitere entfernte Zeilen …` });
+      lines.push({ type: 'info', text: labels.moreRemoved(m - maxSlice) });
     }
     for (let j = 0; j < Math.min(n, maxSlice); j++) {
       lines.push({ type: 'add', text: midNew[j], newLine: prefix + j + 1 });
     }
     if (n > maxSlice) {
-      lines.push({ type: 'info', text: `… ${n - maxSlice} weitere hinzugefügte Zeilen …` });
+      lines.push({ type: 'info', text: labels.moreAdded(n - maxSlice) });
     }
     return { lines, truncated: true, additions: n, deletions: m };
   }
@@ -491,7 +509,7 @@ export function computeUnifiedTextDiff(
   const maxLines = 600;
   const truncated = result.length > maxLines;
   const finalLines = truncated
-    ? [...result.slice(0, maxLines), { type: 'info' as const, text: `… ${result.length - maxLines} weitere Diff-Zeilen ausgeblendet` }]
+    ? [...result.slice(0, maxLines), { type: 'info' as const, text: labels.moreDiffHidden(result.length - maxLines) }]
     : result;
 
   return { lines: finalLines, truncated, additions, deletions };

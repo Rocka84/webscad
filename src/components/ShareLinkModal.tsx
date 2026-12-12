@@ -38,6 +38,8 @@ import {
   parseGitHubShareInput,
   parseGoogleDriveInput
 } from '../services/shareLinks';
+import { t as translate } from '../i18n';
+import { useI18n } from '../i18n/useI18n';
 
 interface ShareLinkModalProps {
   isOpen: boolean;
@@ -76,6 +78,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   onMoveToDrive,
   onOpenDriveSettings
 }) => {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<ModalTab>('project');
   const [selectedView, setSelectedView] = useState<ShareViewMode>('customizer');
   const [selectedFile, setSelectedFile] = useState('');
@@ -182,7 +185,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       .catch((err: unknown) => {
         if (!cancelled) {
           setDriveShareError(
-            err instanceof Error ? err.message : 'Freigabestatus konnte nicht abgerufen werden.'
+            err instanceof Error ? err.message : translate('share.statusErrorFallback')
           );
         }
       })
@@ -382,7 +385,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setDriveShareStatus(next);
     } catch (err: unknown) {
       setDriveShareError(
-        err instanceof Error ? err.message : 'Drive-Freigabe konnte nicht geändert werden.'
+        err instanceof Error ? err.message : t('share.toggleErrorFallback')
       );
     } finally {
       setIsTogglingDriveShare(false);
@@ -425,11 +428,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     if (!generatedUrl || typeof navigator === 'undefined' || !navigator.share) return;
     try {
       await navigator.share({
-        title: `${project?.name || 'WebSCAD Modell'} — WebSCAD`,
+        title: t('share.nativeTitle', { name: project?.name || t('share.nativeTitleFallback') }),
         text:
           selectedView === 'customizer'
-            ? 'In WebSCAD anpassen & STL exportieren:'
-            : 'In WebSCAD öffnen:',
+            ? t('share.nativeTextCustomizer')
+            : t('share.nativeTextDefault'),
         url: generatedUrl
       });
     } catch {
@@ -451,10 +454,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-sm font-bold text-slate-100 truncate">
-                Projekt / Skript per Link teilen
+                {t('share.title')}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                Direktstart mit Datei &amp; Customizer oder Code-Editor
+                {t('share.subtitle')}
               </div>
             </div>
           </div>
@@ -480,7 +483,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Aktuelles Projekt
+                {t('share.tabProject')}
               </button>
               <button
                 type="button"
@@ -491,7 +494,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Eigener GitHub-/Drive-Link
+                {t('share.tabManual')}
               </button>
             </div>
           </div>
@@ -506,12 +509,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <HardDrive className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <div className="font-semibold text-slate-100">
-                    „{project.name}“ liegt nur lokal im Browser
+                    {t('share.localOnlyTitle', { name: project.name })}
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Damit andere das Projekt über einen Link laden können, muss es auf{' '}
-                    <strong className="text-slate-200">GitHub</strong> oder{' '}
-                    <strong className="text-slate-200">Google Drive</strong> liegen.
+                    {t('share.localOnlyDescBefore')}{' '}
+                    <strong className="text-slate-200">{t('common.github')}</strong>{' '}
+                    {t('share.localOnlyDescOr')}{' '}
+                    <strong className="text-slate-200">{t('common.googleDrive')}</strong>
+                    {t('share.localOnlyDescAfter')}
                   </p>
                 </div>
               </div>
@@ -527,7 +532,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     className="h-9 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 font-semibold flex items-center gap-1.5 transition-colors"
                   >
                     <GitHubIcon className="w-3.5 h-3.5" />
-                    <span>Mit GitHub verknüpfen</span>
+                    <span>{t('share.linkGitHub')}</span>
                   </button>
                 )}
                 {onMoveToDrive && (
@@ -540,7 +545,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     className="h-9 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 font-semibold flex items-center gap-1.5 transition-colors"
                   >
                     <Cloud className="w-3.5 h-3.5" />
-                    <span>Zu Google Drive verschieben</span>
+                    <span>{t('share.moveToDrive')}</span>
                   </button>
                 )}
                 <button
@@ -549,7 +554,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium flex items-center gap-1.5 transition-colors"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>Manuellen Link bauen</span>
+                  <span>{t('share.buildManualLink')}</span>
                 </button>
               </div>
             </div>
@@ -586,8 +591,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                         : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <div>Branch ({githubDisplayMeta.branch})</div>
-                    <div className="text-[10px] opacity-75">Immer aktuellster Stand</div>
+                    <div>{t('share.branchMode', { branch: githubDisplayMeta.branch })}</div>
+                    <div className="text-[10px] opacity-75">{t('share.branchModeSub')}</div>
                   </button>
                   <button
                     type="button"
@@ -599,9 +604,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     }`}
                   >
                     <div className="font-mono">
-                      Commit ({githubDisplayMeta.baseCommitSha.slice(0, 7)})
+                      {t('share.commitMode', { sha: githubDisplayMeta.baseCommitSha.slice(0, 7) })}
                     </div>
-                    <div className="text-[10px] opacity-75">Fester Stand (Snapshot)</div>
+                    <div className="text-[10px] opacity-75">{t('share.commitModeSub')}</div>
                   </button>
                 </div>
               )}
@@ -611,8 +616,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <div className="flex items-start gap-2 min-w-0 flex-1">
                     <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                     <span className="text-[11px] leading-snug">
-                      Es gibt lokale Änderungen oder ungepushte Commits — über den Link sehen andere nur
-                      den Stand auf GitHub.
+                      {t('share.dirtyGitWarning')}
                     </span>
                   </div>
                   {onOpenGitHubSync && (
@@ -624,7 +628,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       }}
                       className="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] shrink-0"
                     >
-                      Commit &amp; Push
+                      {t('sidebar.commitAndPush')}
                     </button>
                   )}
                 </div>
@@ -634,8 +638,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-700 text-[11px] text-slate-300 flex items-start gap-2">
                   <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                   <span>
-                    Privates Repository: Empfänger benötigen zum Öffnen ein eigenes GitHub-Token mit
-                    Lesezugriff. Öffentliche Repos lassen sich komplett ohne Login öffnen.
+                    {t('share.privateRepoNotice')}
                   </span>
                 </div>
               )}
@@ -648,7 +651,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <Cloud className="w-4 h-4 text-cyan-400 shrink-0" />
                   <span className="font-semibold text-cyan-200 truncate">
-                    {project?.name || 'Google Drive Projekt'}
+                    {project?.name || t('share.driveProjectFallback')}
                   </span>
                 </div>
                 <span className="text-[10px] font-mono text-slate-500 truncate max-w-[140px]">
@@ -660,7 +663,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-200 flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 text-[11px]">
                     <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>Lokale Änderungen noch nicht mit Google Drive synchronisiert.</span>
+                    <span>{t('share.dirtyDriveWarning')}</span>
                   </div>
                   {onSyncDriveNow && (
                     <button
@@ -670,7 +673,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       className="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3 h-3 ${isSyncingDrive ? 'animate-spin' : ''}`} />
-                      <span>Synchronisieren</span>
+                      <span>{t('share.syncNow')}</span>
                     </button>
                   )}
                 </div>
@@ -680,7 +683,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
                 {!driveAuth.isSignedIn ? (
                   <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-300">
-                    <span>Melde dich bei Google Drive an, um die Link-Freigabe zu prüfen/aktivieren.</span>
+                    <span>{t('share.driveSignInPrompt')}</span>
                     {onOpenDriveSettings && (
                       <button
                         type="button"
@@ -690,14 +693,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                         }}
                         className="h-7 px-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-semibold"
                       >
-                        Drive verbinden
+                        {t('share.connectDrive')}
                       </button>
                     )}
                   </div>
                 ) : isLoadingDriveShare ? (
                   <div className="flex items-center gap-2 text-[11px] text-slate-400">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
-                    <span>Prüfe Drive-Freigabestatus…</span>
+                    <span>{t('share.checkingDriveShare')}</span>
                   </div>
                 ) : driveShareStatus ? (
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -706,14 +709,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                         <>
                           <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                           <span className="text-emerald-300 font-medium">
-                            Öffentlich lesbar (Jeder mit dem Link)
+                            {t('share.drivePublic')}
                           </span>
                         </>
                       ) : (
                         <>
                           <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                           <span className="text-amber-200 font-medium">
-                            Privat (nur eingeladene Google-Konten)
+                            {t('share.drivePrivate')}
                           </span>
                         </>
                       )}
@@ -733,8 +736,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                         {isTogglingDriveShare && <Loader2 className="w-3 h-3 animate-spin" />}
                         <span>
                           {driveShareStatus.isPublicAnyone
-                            ? 'Freigabe entfernen'
-                            : 'Für Link-Besucher lesbar freigeben'}
+                            ? t('share.driveRevokePublic')
+                            : t('share.driveMakePublic')}
                         </span>
                       </button>
                     )}
@@ -751,8 +754,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               {!hasDriveApiKey && (
                 <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-[11px] text-cyan-200 flex items-center justify-between gap-2 flex-wrap">
                   <span className="flex-1 min-w-[200px] leading-snug">
-                    Hinweis: Ohne hinterlegten Google Drive API-Key werden Empfänger einmalig zur
-                    Google-Anmeldung aufgefordert.
+                    {t('share.apiKeyHint')}
                   </span>
                   {onOpenDriveSettings && (
                     <button
@@ -764,7 +766,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       className="h-7 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 flex items-center gap-1 shrink-0"
                     >
                       <Settings className="w-3 h-3" />
-                      <span>API-Key</span>
+                      <span>{t('share.apiKeyButton')}</span>
                     </button>
                   )}
                 </div>
@@ -789,7 +791,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   }`}
                 >
                   <GitHubIcon className="w-3.5 h-3.5" />
-                  <span>GitHub-Repo / Datei</span>
+                  <span>{t('share.manualGitHubSource')}</span>
                 </button>
                 <button
                   type="button"
@@ -804,15 +806,15 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   }`}
                 >
                   <Cloud className="w-3.5 h-3.5" />
-                  <span>Google Drive</span>
+                  <span>{t('common.googleDrive')}</span>
                 </button>
               </div>
 
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-slate-300">
                   {manualSource === 'github'
-                    ? 'GitHub URL oder Owner/Repo'
-                    : 'Google Drive Ordner-Link, Datei-Link oder ID'}
+                    ? t('share.manualGitHubLabel')
+                    : t('share.manualDriveLabel')}
                 </label>
                 <input
                   type="text"
@@ -820,24 +822,24 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   onChange={(e) => handleManualInputChange(e.target.value)}
                   placeholder={
                     manualSource === 'github'
-                      ? 'z. B. Owner/Repo oder https://github.com/Owner/Repo/blob/main/box.scad'
-                      : 'z. B. https://drive.google.com/drive/folders/1AbC...'
+                      ? t('share.manualGitHubPlaceholder')
+                      : t('share.manualDrivePlaceholder')
                   }
                   className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 font-mono text-[11px] text-slate-100 focus:outline-none"
                 />
                 {manualInput.trim() && manualSource === 'github' && !parsedManualGitHub && (
                   <p className="text-[11px] text-amber-300">
-                    Bitte eine gültige GitHub-URL oder „owner/repo“ eingeben.
+                    {t('share.invalidGitHubInput')}
                   </p>
                 )}
                 {manualInput.trim() && manualSource === 'gdrive' && !parsedManualDrive && (
                   <p className="text-[11px] text-amber-300">
-                    Konnte keine gültige Google-Drive-ID erkennen.
+                    {t('share.invalidDriveInput')}
                   </p>
                 )}
                 {manualSource === 'gdrive' && parsedManualDrive && (
                   <p className="text-[11px] text-emerald-300 font-mono">
-                    Erkannte Drive-ID: {parsedManualDrive.id}
+                    {t('share.detectedDriveId', { id: parsedManualDrive.id })}
                   </p>
                 )}
               </div>
@@ -846,7 +848,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Branch / Tag / Commit (optional)
+                      {t('share.manualRefLabel')}
                     </label>
                     <input
                       type="text"
@@ -858,13 +860,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Unterordner im Repo (optional)
+                      {t('share.manualSubPathLabel')}
                     </label>
                     <input
                       type="text"
                       value={manualSubPath}
                       onChange={(e) => setManualSubPath(e.target.value)}
-                      placeholder="z. B. models/v2"
+                      placeholder={t('share.manualSubPathPlaceholder')}
                       className="w-full h-8 bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-2.5 font-mono text-[11px] text-slate-100 focus:outline-none"
                     />
                   </div>
@@ -873,13 +875,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">
-                  Start-Datei im Projekt (optional)
+                  {t('share.manualFileLabel')}
                 </label>
                 <input
                   type="text"
                   value={manualFile}
                   onChange={(e) => setManualFile(e.target.value)}
-                  placeholder="z. B. gehaeuse.scad"
+                  placeholder={t('share.manualFilePlaceholder')}
                   className="w-full h-8 bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-2.5 font-mono text-[11px] text-slate-100 focus:outline-none"
                 />
               </div>
@@ -894,7 +896,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="space-y-1.5">
                   <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
                     <FileCode className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Start-Datei im Projekt</span>
+                    <span>{t('share.startFileLabel')}</span>
                   </label>
                   {scadFiles.length > 0 ? (
                     <select
@@ -922,7 +924,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
               {/* Start View Mode */}
               <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-200">Start-Ansicht beim Öffnen</div>
+                <div className="text-[11px] font-semibold text-slate-200">{t('share.startViewLabel')}</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -934,7 +936,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     }`}
                   >
                     <Sliders className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>Customizer (3D + Parameter)</span>
+                    <span>{t('share.viewCustomizer')}</span>
                   </button>
 
                   <button
@@ -947,13 +949,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     }`}
                   >
                     <Code2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    <span>Code-Editor (3D + Code)</span>
+                    <span>{t('share.viewEditor')}</span>
                   </button>
                 </div>
 
                 {/* Compact secondary views */}
                 <div className="flex items-center gap-1.5 pt-0.5 text-[11px]">
-                  <span className="text-slate-500">Weitere Ansichten:</span>
+                  <span className="text-slate-500">{t('share.otherViews')}</span>
                   <button
                     type="button"
                     onClick={() => setSelectedView('code')}
@@ -963,7 +965,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                         : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    Nur Code
+                    {t('share.viewCodeOnly')}
                   </button>
                   <button
                     type="button"
@@ -975,7 +977,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     }`}
                   >
                     <Eye className="w-3 h-3" />
-                    <span>Nur 3D</span>
+                    <span>{t('share.view3dOnly')}</span>
                   </button>
                 </div>
               </div>
@@ -985,14 +987,16 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="space-y-1">
                   <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
                     <Bookmark className="w-3.5 h-3.5 text-purple-400" />
-                    <span>Start-Profil aus {companionPreset?.jsonPath} (optional)</span>
+                    <span>
+                      {t('share.startPresetLabel', { path: companionPreset?.jsonPath || '' })}
+                    </span>
                   </label>
                   <select
                     value={selectedPreset}
                     onChange={(e) => setSelectedPreset(e.target.value)}
                     className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-purple-400 rounded-xl px-2.5 text-xs text-slate-100 focus:outline-none"
                   >
-                    <option value="">Standard (Design Defaults)</option>
+                    <option value="">{t('share.defaultPresetOption')}</option>
                     {availablePresets.map((presetName) => (
                       <option key={presetName} value={presetName}>
                         {presetName}
@@ -1010,7 +1014,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-cyan-300">
                 <span className="flex items-center gap-1.5">
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>Fertiger WebSCAD-Link</span>
+                  <span>{t('share.readyLinkTitle')}</span>
                 </span>
               </div>
 
@@ -1025,7 +1029,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors active:scale-95"
                 >
                   {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? 'Kopiert!' : 'Link kopieren'}</span>
+                  <span>{copied ? t('share.copied') : t('share.copyLink')}</span>
                 </button>
 
                 {canNativeShare && (
@@ -1035,7 +1039,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     className="h-9 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 font-semibold text-xs flex items-center gap-1.5 transition-colors"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span>Teilen…</span>
+                    <span>{t('share.shareAction')}</span>
                   </button>
                 )}
 
@@ -1046,7 +1050,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-xs flex items-center gap-1.5 transition-colors"
                 >
                   <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-                  <span>In neuem Tab testen</span>
+                  <span>{t('share.testInNewTab')}</span>
                 </a>
               </div>
             </div>
@@ -1060,7 +1064,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             onClick={onClose}
             className="h-9 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium"
           >
-            Schließen
+            {t('common.close')}
           </button>
         </div>
       </div>

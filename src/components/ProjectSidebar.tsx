@@ -32,6 +32,7 @@ import {
   Share2
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
+import { useI18n } from '../i18n/useI18n';
 import { ProjectMeta } from '../services/libraryStorage';
 import { WorkingTreeDiff } from '../services/gitUtils';
 import { ProjectFileContent, fileContentToString, getFileByteLength } from '../services/projectUtils';
@@ -99,6 +100,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onShareProject,
   onShareFile
 }) => {
+  const { t, tPlural } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [scadOnly, setScadOnly] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
@@ -231,13 +233,13 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     setCreateError(null);
     const check = validateRelativePath(newFilePath);
     if (!check.valid) {
-      setCreateError(check.error || 'Ungültiger Pfad.');
+      setCreateError(check.error || t('sidebar.invalidPath'));
       return;
     }
     const lastSeg = check.normalized.split('/').pop() || '';
     const targetPath = lastSeg.includes('.') ? check.normalized : `${check.normalized}.scad`;
     if (projectFiles[targetPath] !== undefined) {
-      setCreateError(`"${targetPath}" existiert bereits.`);
+      setCreateError(t('sidebar.fileExists', { path: targetPath }));
       return;
     }
     try {
@@ -245,7 +247,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       setNewFilePath('');
       setIsCreatingFile(false);
     } catch (err: unknown) {
-      setCreateError(err instanceof Error ? err.message : 'Datei konnte nicht erstellt werden.');
+      setCreateError(err instanceof Error ? err.message : t('sidebar.createFileError'));
     }
   };
 
@@ -254,7 +256,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     setRenameError(null);
     const check = validateRelativePath(renameValue);
     if (!check.valid) {
-      setRenameError(check.error || 'Ungültiger Name.');
+      setRenameError(check.error || t('sidebar.invalidName'));
       return;
     }
     if (check.normalized === oldPath) {
@@ -262,7 +264,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       return;
     }
     if (projectFiles[check.normalized] !== undefined) {
-      setRenameError(`"${check.normalized}" existiert bereits.`);
+      setRenameError(t('sidebar.fileExists', { path: check.normalized }));
       return;
     }
     try {
@@ -270,7 +272,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       setRenamingPath(null);
       setOpenMenuPath(null);
     } catch (err: unknown) {
-      setRenameError(err instanceof Error ? err.message : 'Umbenennen fehlgeschlagen.');
+      setRenameError(err instanceof Error ? err.message : t('sidebar.renameError'));
     }
   };
 
@@ -279,7 +281,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       return (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-medium">
           <Link2 className="w-3 h-3" />
-          <span>Geteilt (Vorschau)</span>
+          <span>{t('header.sharedPreview')}</span>
         </span>
       );
     }
@@ -304,25 +306,25 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           {isConflict ? (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-300 text-[10px]">
               <AlertTriangle className="w-2.5 h-2.5" />
-              <span>Konflikt</span>
+              <span>{t('sidebar.statusConflict')}</span>
             </span>
           ) : ghHasPendingChanges ? (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-mono">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
               <span>
-                {ghUncommitted > 0 ? `${ghUncommitted} geänd.` : ''}
+                {ghUncommitted > 0 ? t('sidebar.statusModifiedShort', { count: ghUncommitted }) : ''}
                 {ghUncommitted > 0 && ghUnpushed > 0 ? ' • ' : ''}
                 {ghUnpushed > 0 ? `↑${ghUnpushed}` : ''}
               </span>
             </span>
           ) : isBehind ? (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 text-[10px] font-mono">
-              <span>↓{gh.remoteBehindBy || 1} Remote</span>
+              <span>{t('sidebar.statusBehind', { count: gh.remoteBehindBy || 1 })}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px]">
               <CheckCircle2 className="w-2.5 h-2.5" />
-              <span>Synchron</span>
+              <span>{t('sidebar.statusSynced')}</span>
             </span>
           )}
         </div>
@@ -333,7 +335,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       return (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-medium">
           <HardDrive className="w-3 h-3 text-slate-400" />
-          <span>Browser</span>
+          <span>{t('common.browser')}</span>
         </span>
       );
     }
@@ -343,39 +345,39 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       <div className="flex items-center gap-1 flex-wrap">
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-medium">
           <Cloud className="w-3 h-3" />
-          <span>Google Drive</span>
+          <span>{t('common.googleDrive')}</span>
         </span>
         {status === 'syncing' && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px]">
             <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-            <span>Sync...</span>
+            <span>{t('sidebar.statusSyncing')}</span>
           </span>
         )}
         {status === 'synced' && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px]">
             <CheckCircle2 className="w-2.5 h-2.5" />
-            <span>Sync</span>
+            <span>{t('sidebar.statusSyncShort')}</span>
           </span>
         )}
         {status === 'dirty' && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px]">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-            <span>Lokal</span>
+            <span>{t('sidebar.statusLocal')}</span>
           </span>
         )}
         {status === 'conflict' && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-300 text-[10px]">
             <AlertTriangle className="w-2.5 h-2.5" />
-            <span>Konflikt</span>
+            <span>{t('sidebar.statusConflict')}</span>
           </span>
         )}
         {status === 'error' && (
           <span
-            title={projectMeta?.lastSyncError || 'Synchronisation fehlgeschlagen'}
+            title={projectMeta?.lastSyncError || t('sidebar.statusSyncFailedFallback')}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-300 text-[10px]"
           >
             <AlertTriangle className="w-2.5 h-2.5" />
-            <span>Sync-Fehler</span>
+            <span>{t('sidebar.statusSyncError')}</span>
           </span>
         )}
       </div>
@@ -422,8 +424,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 <span
                   title={
                     folderChangeKind === 'modified'
-                      ? 'Enthält geänderte Dateien'
-                      : 'Enthält neue Dateien'
+                      ? t('sidebar.folderModifiedTitle')
+                      : t('sidebar.folderAddedTitle')
                   }
                   className={`w-1.5 h-1.5 rounded-full ${
                     folderChangeKind === 'modified' ? 'bg-amber-400' : 'bg-emerald-400'
@@ -472,7 +474,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             />
             <button
               type="submit"
-              title="Speichern"
+              title={t('common.save')}
               className="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0"
             >
               <Check className="w-3.5 h-3.5" />
@@ -483,7 +485,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 setRenamingPath(null);
                 setRenameError(null);
               }}
-              title="Abbrechen"
+              title={t('common.cancel')}
               className="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 flex items-center justify-center shrink-0"
             >
               <X className="w-3.5 h-3.5" />
@@ -572,21 +574,21 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 </span>
                 {isGitAdded ? (
                   <span
-                    title="Neue Datei (noch nicht committed)"
+                    title={t('sidebar.gitAddedTitle')}
                     className="text-[9px] font-mono font-bold px-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0"
                   >
                     A
                   </span>
                 ) : isGitModified ? (
                   <span
-                    title="Geändert (noch nicht committed)"
+                    title={t('sidebar.gitModifiedTitle')}
                     className="text-[9px] font-mono font-bold px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
                   >
                     M
                   </span>
                 ) : !isGitHub && isDirty ? (
                   <span
-                    title="Noch nicht zu Google Drive synchronisiert"
+                    title={t('sidebar.driveDirtyTitle')}
                     className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
                   />
                 ) : null}
@@ -594,7 +596,11 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               {(node.profileCount > 0 || node.isBinary || (node.isFont && node.fontFamily)) && (
                 <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono truncate">
                   {node.profileCount > 0 && (
-                    <span className="text-purple-300">{node.profileCount} Profile</span>
+                    <span className="text-purple-300">
+                      {tPlural(node.profileCount, 'sidebar.profileCountOne', 'sidebar.profileCountOther', {
+                        count: node.profileCount
+                      })}
+                    </span>
                   )}
                   {node.isFont && node.fontFamily && (
                     <span className="text-emerald-300 truncate">{node.fontFamily}</span>
@@ -622,10 +628,10 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 }}
                 title={
                   node.isScad
-                    ? `include <${node.path}> in Editor einfügen`
+                    ? t('sidebar.insertIncludeTitle', { path: node.path })
                     : node.isFont
-                    ? `use <${node.path}> in Editor einfügen`
-                    : `import("${node.path}"); in Editor einfügen`
+                    ? t('sidebar.insertUseTitle', { path: node.path })
+                    : t('sidebar.insertImportTitle', { path: node.path })
                 }
                 className="w-7 h-7 rounded-lg hover:bg-cyan-500/20 text-slate-400 hover:text-cyan-300 flex items-center justify-center transition-colors"
               >
@@ -635,7 +641,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenuPath(isMenuOpen ? null : node.path)}
-              title="Datei-Aktionen"
+              title={t('sidebar.fileActionsTitle')}
               className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
                 isMenuOpen
                   ? 'bg-slate-700 text-slate-100'
@@ -663,7 +669,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               className="flex-1 px-2 py-1.5 rounded hover:bg-slate-800 text-slate-300 flex items-center justify-center gap-1"
             >
               <Pencil className="w-3 h-3" />
-              <span>Name</span>
+              <span>{t('sidebar.renameButton')}</span>
             </button>
             <button
               type="button"
@@ -671,7 +677,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 onDownloadFile(node.path);
                 setOpenMenuPath(null);
               }}
-              title="Datei herunterladen"
+              title={t('sidebar.downloadFileTitle')}
               className="px-2 py-1.5 rounded hover:bg-slate-800 text-slate-300 flex items-center justify-center"
             >
               <Download className="w-3 h-3" />
@@ -684,22 +690,22 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   onShareFile(node.path);
                   closeOnMobile();
                 }}
-                title="Direkt-Link zu dieser Datei erstellen"
+                title={t('sidebar.createDirectLinkTitle')}
                 className="px-2 py-1.5 rounded hover:bg-cyan-500/20 text-cyan-300 flex items-center justify-center gap-1"
               >
                 <Link2 className="w-3 h-3" />
-                <span>Link</span>
+                <span>{t('sidebar.linkButton')}</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => {
                 setOpenMenuPath(null);
-                if (confirm(`Datei "${node.path}" wirklich aus dem Projekt löschen?`)) {
+                if (confirm(t('sidebar.deleteFileConfirm', { path: node.path }))) {
                   onDeleteFile(node.path);
                 }
               }}
-              title="Datei löschen"
+              title={t('sidebar.deleteFileTitle')}
               className="px-2 py-1.5 rounded hover:bg-red-500/20 text-red-400 flex items-center justify-center"
             >
               <Trash2 className="w-3 h-3" />
@@ -725,10 +731,10 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="text-[10px] uppercase tracking-wider font-mono text-slate-500">
-                Aktives Projekt
+                {t('sidebar.activeProject')}
               </div>
               <div className="text-sm font-bold text-slate-100 truncate">
-                {projectMeta?.name || 'Projekt'}
+                {projectMeta?.name || t('common.projectFallback')}
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -739,7 +745,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                     onShareProject();
                     closeOnMobile();
                   }}
-                  title="Projekt-Link teilen"
+                  title={t('sidebar.shareProjectLinkTitle')}
                   className="w-8 h-8 rounded-lg hover:bg-slate-800 text-cyan-300 flex items-center justify-center shrink-0 transition-colors"
                 >
                   <Share2 className="w-4 h-4" />
@@ -748,7 +754,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                title="Sidebar schließen"
+                title={t('sidebar.closeTitle')}
                 className="w-8 h-8 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 flex items-center justify-center shrink-0"
               >
                 <X className="w-4 h-4" />
@@ -763,7 +769,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 type="button"
                 onClick={onSyncNow}
                 disabled={isSyncing}
-                title="Mit Google Drive synchronisieren"
+                title={t('sidebar.syncDriveTitle')}
                 className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 flex items-center justify-center transition-colors disabled:opacity-50 shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -779,7 +785,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   onOpenGitHubSync();
                   closeOnMobile();
                 }}
-                title="Git-Änderungen ansehen, committen, pushen & pullen"
+                title={t('sidebar.gitSyncTitle')}
                 className={`flex-1 min-w-0 h-8 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors border ${
                   ghHasPendingChanges
                     ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/45 text-amber-200'
@@ -787,7 +793,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 }`}
               >
                 <GitCommitHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Commit &amp; Push</span>
+                <span className="truncate">{t('sidebar.commitAndPush')}</span>
               </button>
             ) : (
               <>
@@ -797,11 +803,11 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                     onMoveProject();
                     closeOnMobile();
                   }}
-                  title="Speicherort wechseln (Browser ↔ Google Drive)"
+                  title={t('sidebar.moveStorageTitle')}
                   className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                  <span className="truncate">{isGDrive ? '→ Browser' : '→ Drive'}</span>
+                  <span className="truncate">{isGDrive ? t('sidebar.toBrowser') : t('sidebar.toDrive')}</span>
                 </button>
                 {onLinkGitHub && (
                   <button
@@ -810,11 +816,11 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                       onLinkGitHub();
                       closeOnMobile();
                     }}
-                    title="Dieses Projekt mit einem GitHub-Repository verknüpfen"
+                    title={t('sidebar.linkGitHubTitle')}
                     className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-emerald-500/20 border border-slate-700/60 text-emerald-300 text-[11px] font-medium flex items-center justify-center gap-1 transition-colors shrink-0"
                   >
                     <Link2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>GitHub</span>
+                    <span>{t('common.github')}</span>
                   </button>
                 )}
               </>
@@ -826,11 +832,11 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   onShareProject();
                   closeOnMobile();
                 }}
-                title="Projekt-Link teilen"
+                title={t('sidebar.shareProjectLinkTitle')}
                 className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-cyan-300 text-[11px] font-medium flex items-center justify-center gap-1 transition-colors"
               >
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Link teilen</span>
+                <span className="truncate">{t('sidebar.shareLink')}</span>
               </button>
             )}
           </div>
@@ -848,16 +854,16 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               className="flex-1 h-9 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Neue Datei</span>
+              <span>{t('sidebar.newFile')}</span>
             </button>
             <button
               type="button"
               onClick={onAddFilesClick}
-              title="Dateien (.scad, .stl, .json, .ttf/.otf) in dieses Projekt laden"
+              title={t('sidebar.addFilesTitle')}
               className="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/70 text-xs font-medium flex items-center justify-center gap-1 transition-colors shrink-0"
             >
               <Upload className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Hinzufügen</span>
+              <span>{t('sidebar.addFiles')}</span>
             </button>
           </div>
 
@@ -867,7 +873,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
               className="p-2 rounded-xl bg-slate-950/90 border border-slate-700 space-y-1.5"
             >
               <div className="text-[10px] text-slate-400">
-                Pfad (z. B. <code className="text-amber-300">teile/deckel.scad</code>)
+                {t('sidebar.newFileHintPrefix')} <code className="text-amber-300">parts/cover.scad</code>{t('sidebar.newFileHintSuffix')}
               </div>
               <div className="flex items-center gap-1">
                 <input
@@ -875,14 +881,14 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   autoFocus
                   value={newFilePath}
                   onChange={(e) => setNewFilePath(e.target.value)}
-                  placeholder="modul.scad"
+                  placeholder={t('sidebar.newFilePlaceholder')}
                   className="flex-1 min-w-0 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-100 focus:outline-none"
                 />
                 <button
                   type="submit"
                   className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shrink-0"
                 >
-                  OK
+                  {t('common.ok')}
                 </button>
               </div>
               {createError && <div className="text-[10px] text-red-400">{createError}</div>}
@@ -897,7 +903,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Suchen (${totalCount})...`}
+                placeholder={t('sidebar.searchPlaceholder', { count: totalCount })}
                 className="w-full bg-slate-950/70 border border-slate-800 focus:border-amber-400/70 rounded-lg pl-8 pr-6 py-1.5 text-[11px] text-slate-200 focus:outline-none"
               />
               {searchQuery && (
@@ -913,7 +919,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             <button
               type="button"
               onClick={() => setScadOnly((prev) => !prev)}
-              title="Nur .scad Dateien anzeigen"
+              title={t('sidebar.scadOnlyTitle')}
               className={`px-2 py-1.5 rounded-lg text-[10px] font-mono font-bold border transition-colors shrink-0 ${
                 scadOnly
                   ? 'bg-amber-500 text-slate-950 border-amber-400'
@@ -929,7 +935,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
         <div className="flex-1 overflow-y-auto p-2 pb-[max(0.5rem,var(--sab))] space-y-0.5">
           {treeNodes.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500">
-              Keine passenden Dateien
+              {t('sidebar.noMatchingFiles')}
             </div>
           ) : (
             treeNodes.map((node) => renderNode(node, 0))
@@ -939,7 +945,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             <div className="mt-3 pt-2 border-t border-slate-800/80 space-y-1">
               <div className="px-2 text-[10px] font-mono uppercase tracking-wider text-red-300/90 flex items-center gap-1">
                 <GitBranch className="w-3 h-3" />
-                <span>Gelöscht (nicht committed)</span>
+                <span>{t('sidebar.deletedHeading')}</span>
               </div>
               {ghDeletedList.map((delPath) => (
                 <div
@@ -958,7 +964,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onRestoreGitFile(delPath)}
-                      title={`„${delPath}“ wiederherstellen`}
+                      title={t('sidebar.restoreFileTitle', { path: delPath })}
                       className="w-6 h-6 rounded hover:bg-red-500/20 text-red-300 flex items-center justify-center shrink-0"
                     >
                       <RotateCcw className="w-3 h-3" />

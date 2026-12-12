@@ -13,6 +13,8 @@ import {
   X
 } from 'lucide-react';
 import { AnimationLoopMode, formatAnimationTime } from '../services/animationUtils';
+import { useI18n } from '../i18n/useI18n';
+import type { TranslationKey } from '../i18n';
 
 interface AnimationBarProps {
   isPlaying: boolean;
@@ -41,21 +43,25 @@ interface AnimationBarProps {
 
 const LOOP_MODE_META: Record<
   AnimationLoopMode,
-  { label: string; title: string; icon: React.ComponentType<{ className?: string }> }
+  {
+    labelKey: TranslationKey;
+    titleKey: TranslationKey;
+    icon: React.ComponentType<{ className?: string }>;
+  }
 > = {
   loop: {
-    label: 'Endlos',
-    title: 'Wiedergabe: Endlosschleife (0 → 1 → 0)',
+    labelKey: 'animation.loopLabel',
+    titleKey: 'animation.loopTitle',
     icon: Repeat
   },
   'ping-pong': {
-    label: 'Hin & Zurück',
-    title: 'Wiedergabe: Hin und zurück (Ping-Pong)',
+    labelKey: 'animation.pingPongLabel',
+    titleKey: 'animation.pingPongTitle',
     icon: ArrowLeftRight
   },
   once: {
-    label: 'Einmal',
-    title: 'Wiedergabe: Einmal abspielen',
+    labelKey: 'animation.onceLabel',
+    titleKey: 'animation.onceTitle',
     icon: ArrowRightToLine
   }
 };
@@ -84,6 +90,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
   onCancelExport,
   onClose
 }) => {
+  const { t } = useI18n();
   const [tDraft, setTDraft] = useState(() => formatAnimationTime(currentT));
   const [isTEditing, setIsTEditing] = useState(false);
   const [fpsDraft, setFpsDraft] = useState(() => String(fps));
@@ -141,7 +148,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
 
   return (
     <section
-      aria-label="OpenSCAD Animation ($t)"
+      aria-label={t('animation.ariaLabel')}
       className="bg-slate-900/95 border-t border-slate-800 px-2.5 sm:px-3 py-2 shrink-0 select-none text-xs space-y-1.5"
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -151,7 +158,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
             type="button"
             onClick={onTogglePlay}
             disabled={controlsDisabled}
-            title={isPlaying ? 'Animation pausieren' : 'Animation abspielen'}
+            title={isPlaying ? t('animation.pauseTitle') : t('animation.playTitle')}
             className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-all active:scale-95 ${
               controlsDisabled
                 ? 'bg-slate-800/60 border-slate-800 text-slate-500 cursor-not-allowed'
@@ -167,7 +174,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
             type="button"
             onClick={onReset}
             disabled={controlsDisabled}
-            title="Zurück auf $t = 0"
+            title={t('animation.resetTitle')}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60 flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <SkipBack className="w-3.5 h-3.5" />
@@ -177,7 +184,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
             type="button"
             onClick={() => onStepBy(-1)}
             disabled={controlsDisabled}
-            title="Vorheriger Schritt"
+            title={t('animation.prevStepTitle')}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60 flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <ChevronLeft className="w-4 h-4" />
@@ -187,7 +194,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
             type="button"
             onClick={() => onStepBy(1)}
             disabled={controlsDisabled}
-            title="Nächster Schritt"
+            title={t('animation.nextStepTitle')}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60 flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <ChevronRight className="w-4 h-4" />
@@ -197,11 +204,11 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
             type="button"
             onClick={onCycleLoopMode}
             disabled={isExporting}
-            title={loopMeta.title}
+            title={t(loopMeta.titleKey)}
             className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60 flex items-center gap-1 transition-colors disabled:opacity-40"
           >
             <LoopIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span className="hidden md:inline text-[11px]">{loopMeta.label}</span>
+            <span className="hidden md:inline text-[11px]">{t(loopMeta.labelKey)}</span>
           </button>
         </div>
 
@@ -210,7 +217,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
           <div className="flex-1 min-w-[80px] flex items-center gap-2">
             <input
               type="range"
-              aria-label="Animations-Zeitachse"
+              aria-label={t('animation.timelineAria')}
               min={0}
               max={Math.max(1, steps - 1)}
               step={1}
@@ -228,7 +235,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
             <span className="font-mono text-[11px] text-amber-400">$t</span>
             <input
               type="number"
-              aria-label="Animationswert $t"
+              aria-label={t('animation.valueAria')}
               min={0}
               max={1}
               step={0.01}
@@ -258,7 +265,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
         {/* OpenSCAD FPS, Steps, Cache Status, PNG ZIP Export & Close */}
         <div className="flex items-center gap-1.5 shrink-0 ml-auto">
           <label
-            title="Bilder pro Sekunde (1–60)"
+            title={t('animation.fpsTitle')}
             className="flex items-center gap-1 bg-slate-950 border border-slate-800 focus-within:border-amber-400 rounded-lg px-1.5 h-8"
           >
             <span className="text-[10px] font-mono text-slate-400">FPS</span>
@@ -280,13 +287,13 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
           </label>
 
           <label
-            title="Anzahl Schritte pro Zyklus (2–360)"
+            title={t('animation.stepsTitle')}
             className="flex items-center gap-1 bg-slate-950 border border-slate-800 focus-within:border-amber-400 rounded-lg px-1.5 h-8"
           >
-            <span className="text-[10px] font-mono text-slate-400">Schritte</span>
+            <span className="text-[10px] font-mono text-slate-400">{t('animation.stepsLabel')}</span>
             <input
               type="number"
-              aria-label="Schritte"
+              aria-label={t('animation.stepsAria')}
               min={2}
               max={360}
               disabled={isExporting}
@@ -303,7 +310,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
 
           {/* Subtle Cache / Render Indicator */}
           <span
-            title="Zwischengespeicherte Animations-Schritte im Arbeitsspeicher"
+            title={t('animation.cacheTitle')}
             className="hidden lg:inline-flex items-center gap-1 h-8 px-2 rounded-lg bg-slate-950/80 border border-slate-800 font-mono text-[10px] text-slate-400 tabular-nums"
           >
             {isFrameRendering ? (
@@ -325,7 +332,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
             <button
               type="button"
               onClick={onCancelExport}
-              title="PNG-Export abbrechen"
+              title={t('animation.cancelExportTitle')}
               className="h-8 px-2.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 font-mono text-[11px] flex items-center gap-1.5 transition-colors"
             >
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -339,11 +346,11 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
               type="button"
               onClick={onExportPngSequence}
               disabled={!isWasmReady}
-              title="Alle Animations-Bilder als PNG-ZIP herunterladen"
+              title={t('animation.exportTitle')}
               className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-200 flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <ImageDown className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="hidden sm:inline text-[11px]">PNG-ZIP</span>
+              <span className="hidden sm:inline text-[11px]">{t('animation.exportButton')}</span>
             </button>
           )}
 
@@ -351,7 +358,7 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
           <button
             type="button"
             onClick={onClose}
-            title="Animationsleiste schließen"
+            title={t('animation.closeTitle')}
             className="w-8 h-8 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 flex items-center justify-center transition-colors"
           >
             <X className="w-4 h-4" />
@@ -362,7 +369,8 @@ export const AnimationBar: React.FC<AnimationBarProps> = ({
       {/* Subtle hint when active script does not reference $t yet */}
       {!hasAnimationHint && (
         <div className="text-[11px] text-slate-400 font-mono px-0.5 truncate">
-          Hinweis: Verwende <span className="text-amber-300">$t</span> (0..1) im Code, z. B.{' '}
+          {t('animation.hintPrefix')} <span className="text-amber-300">$t</span>{' '}
+          {t('animation.hintMiddle')}{' '}
           <span className="text-slate-300">rotate([0, 0, $t * 360])</span>
         </div>
       )}

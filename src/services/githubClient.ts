@@ -1,4 +1,5 @@
 import { ProjectFileContent } from './projectUtils';
+import { formatTimeShort, t } from '../i18n';
 
 export const GITHUB_CONFIG_STORAGE_KEY = 'webscad_github_config';
 export const GITHUB_TOKEN_STORAGE_KEY = 'webscad_github_token';
@@ -80,7 +81,7 @@ export class GitHubAuthError extends Error {
   public readonly status?: number;
 
   constructor(
-    message = 'GitHub-Token fehlt, ist abgelaufen oder besitzt keine ausreichenden Rechte.',
+    message = t('ghClient.authDefault'),
     status?: number
   ) {
     super(message);
@@ -470,9 +471,7 @@ export class GitHubClient implements GitHubApiAdapter {
     while (true) {
       const token = tokenOverride !== undefined ? tokenOverride : this.getStoredToken();
       if (requireAuth && !token) {
-        throw new GitHubAuthError(
-          'Bitte zuerst in den GitHub-Einstellungen ein Personal Access Token hinterlegen.'
-        );
+        throw new GitHubAuthError(t('ghClient.tokenRequired'));
       }
 
       const headers = new Headers(fetchInit.headers);
@@ -518,40 +517,34 @@ export class GitHubClient implements GitHubApiAdapter {
           if (token && tokenOverride === undefined) {
             this.writeTokenSession(null);
           }
-          throw new GitHubAuthError(
-            'GitHub-Token ist ungültig oder widerrufen. Bitte in den GitHub-Einstellungen erneuern.',
-            401
-          );
+          throw new GitHubAuthError(t('ghClient.tokenInvalid'), 401);
         }
 
         if (res.status === 403) {
           if (rateRemaining === 0) {
-            const resetTime = rateResetRaw
-              ? new Date(Number(rateResetRaw) * 1000).toLocaleTimeString('de-DE', {
-                  hour: '2-digit',
-                  minute: '2-digit'
-                })
-              : '';
+            const resetTime = rateResetRaw ? formatTimeShort(Number(rateResetRaw) * 1000) : '';
             throw new GitHubApiError(
-              `GitHub API-Rate-Limit erreicht${resetTime ? ` (erneut ab ${resetTime} Uhr)` : ''}. ${
-                token
-                  ? 'Bitte kurz warten und erneut versuchen.'
-                  : 'Mit einem GitHub-Token steht ein höheres Limit zur Verfügung.'
-              }`,
+              t('ghClient.rateLimit', {
+                reset: resetTime ? t('ghClient.rateLimitReset', { time: resetTime }) : '',
+                hint: token ? t('ghClient.rateLimitHintAuth') : t('ghClient.rateLimitHintAnon')
+              }),
               403,
               0
             );
           }
           throw new GitHubAuthError(
-            `Zugriff verweigert (403): Prüfe die Token-Berechtigung „Contents: Read and write“${
-              detail ? ` (${detail})` : ''
-            }.`,
+            t('ghClient.forbiddenContents', {
+              detail: detail ? ` (${detail})` : ''
+            }),
             403
           );
         }
 
         throw new GitHubApiError(
-          `GitHub API Fehler (${res.status}): ${detail || res.statusText}`,
+          t('ghClient.apiError', {
+            status: res.status,
+            detail: detail || res.statusText
+          }),
           res.status,
           rateRemaining
         );
@@ -570,7 +563,7 @@ export class GitHubClient implements GitHubApiAdapter {
       html_url?: string;
     };
     if (!data.login) {
-      throw new GitHubAuthError('GitHub-Benutzerprofil konnte nicht abgerufen werden.');
+      throw new GitHubAuthError(t('ghClient.userFetchFailed'));
     }
     return {
       login: data.login,
@@ -583,7 +576,7 @@ export class GitHubClient implements GitHubApiAdapter {
   public async signInWithToken(token: string, rememberToken = true): Promise<GitHubUserInfo> {
     const cleanToken = token.trim();
     if (!cleanToken) {
-      throw new GitHubAuthError('Bitte ein gültiges GitHub Personal Access Token eingeben.');
+      throw new GitHubAuthError(t('ghClient.enterValidPat'));
     }
     const user = await this.fetchUserWithToken(cleanToken);
     const tokenType = detectTokenType(cleanToken);
@@ -605,7 +598,7 @@ export class GitHubClient implements GitHubApiAdapter {
   public async verifyConnection(): Promise<GitHubUserInfo> {
     const token = this.getStoredToken();
     if (!token || !this.tokenSession) {
-      throw new GitHubAuthError('Nicht mit GitHub verbunden.');
+      throw new GitHubAuthError(t('ghClient.notConnected'));
     }
     const user = await this.fetchUserWithToken(token);
     this.writeTokenSession({
@@ -658,7 +651,7 @@ export class GitHubClient implements GitHubApiAdapter {
     } catch (err) {
       if (err instanceof GitHubApiError && err.status === 404) {
         throw new GitHubApiError(
-          `Repository "${owner}/${repo}" wurde nicht gefunden (oder ist privat ohne passendes Token).`,
+          t('ghClient.repoNotFound', { owner, repo }),
           404
         );
       }
@@ -674,7 +667,7 @@ export class GitHubClient implements GitHubApiAdapter {
   }): Promise<GitHubRepoInfo> {
     const cleanName = options.name.trim();
     if (!cleanName) {
-      throw new Error('Repository-Name darf nicht leer sein.');
+      throw new Error(t('ghClient.emptyRepoName'));
     }
     const res = await this.request('/user/repos', {
       method: 'POST',
@@ -711,10 +704,7 @@ export class GitHubClient implements GitHubApiAdapter {
       return mapRepoInfo(data);
     } catch (err) {
       if (err instanceof GitHubAuthError && err.status === 403) {
-        throw new GitHubAuthError(
-          'Fork konnte nicht erstellt werden (403). Für Forks wird ein Classic PAT (Scope „repo“) oder ein Fine-Grained PAT mit Zugriff auf alle Repositories („Administration: Read and write“) benötigt.',
-          403
-        );
+        throw new GitHubAuthError(t('ghClient.forkForbidden'), 403);
       }
       throw err;
     }
@@ -786,7 +776,7 @@ export class GitHubClient implements GitHubApiAdapter {
       };
       const treeSha = commitData.tree?.sha;
       if (!treeSha) {
-        throw new Error('Git-Commit enthält keine Tree-SHA.');
+        throw new Error(t('ghClient.missingTreeSha'));
       }
       return { commitSha, treeSha };
     } catch (err) {
@@ -933,7 +923,7 @@ export class GitHubClient implements GitHubApiAdapter {
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) {
       throw new GitHubApiError(
-        `Raw-Download fehlgeschlagen (${res.status}): ${repoPath}`,
+        t('ghClient.rawDownloadFailed', { status: res.status, path: repoPath }),
         res.status
       );
     }
@@ -959,7 +949,7 @@ export class GitHubClient implements GitHubApiAdapter {
     );
     const data = (await res.json()) as { sha: string };
     if (!data.sha) {
-      throw new Error('GitHub Blob-Upload lieferte keine SHA.');
+      throw new Error(t('ghClient.blobShaMissing'));
     }
     return data.sha;
   }
@@ -989,7 +979,7 @@ export class GitHubClient implements GitHubApiAdapter {
     );
     const data = (await res.json()) as { sha: string };
     if (!data.sha) {
-      throw new Error('GitHub Tree-Erstellung lieferte keine SHA.');
+      throw new Error(t('ghClient.treeShaMissing'));
     }
     return data.sha;
   }
@@ -1015,7 +1005,7 @@ export class GitHubClient implements GitHubApiAdapter {
     );
     const data = (await res.json()) as { sha: string; tree?: { sha?: string } };
     if (!data.sha) {
-      throw new Error('GitHub Commit-Erstellung lieferte keine SHA.');
+      throw new Error(t('ghClient.commitShaMissing'));
     }
     return {
       sha: data.sha,
@@ -1070,7 +1060,7 @@ export class GitHubClient implements GitHubApiAdapter {
     const commitSha = data.commit?.sha;
     const treeSha = data.commit?.tree?.sha;
     if (!commitSha || !treeSha) {
-      throw new Error('Initialisierung des leeren Repositories lieferte keine Commit-Daten.');
+      throw new Error(t('ghClient.initCommitMissing'));
     }
     return { commitSha, treeSha };
   }

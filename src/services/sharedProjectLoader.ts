@@ -19,6 +19,7 @@ import {
   stripCommonRootFolder
 } from './projectUtils';
 import { ShareSourceType, ShareTarget } from './shareLinks';
+import { t } from '../i18n';
 
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 
@@ -112,7 +113,7 @@ async function loadSharedFromGitHub(
   api: GitHubApiAdapter,
   onProgress?: (stage: string, done?: number, total?: number) => void
 ): Promise<LoadedSharedProject> {
-  onProgress?.('Lade Repository-Informationen…');
+  onProgress?.(t('sharedLoader.stageRepoInfo'));
   let repoInfo;
   try {
     repoInfo = await api.getRepo(target.owner.trim(), target.repo.trim());
@@ -132,7 +133,7 @@ async function loadSharedFromGitHub(
         throw new SharedLoadAuthRequiredError(
           'github',
           'forbidden_or_private',
-          'Repository wurde nicht gefunden oder ist privat. Falls du Zugriff hast, hinterlege ein GitHub-Token.'
+          t('shared.authReason.githubForbidden')
         );
       }
     }
@@ -142,11 +143,15 @@ async function loadSharedFromGitHub(
   const ref = (target.ref || repoInfo.defaultBranch || 'main').trim();
   const subPath = normalizeSubPath(target.subPath);
 
-  onProgress?.(`Prüfe Stand (${ref})…`);
+  onProgress?.(t('sharedLoader.stageCheckingRef', { ref }));
   const head = await api.resolveRefCommit(repoInfo.owner, repoInfo.name, ref);
   if (!head) {
     throw new Error(
-      `Branch, Tag oder Commit „${ref}“ wurde in ${repoInfo.owner}/${repoInfo.name} nicht gefunden.`
+      t('sharedLoader.refNotFound', {
+        ref,
+        owner: repoInfo.owner,
+        repo: repoInfo.name
+      })
     );
   }
 
@@ -164,7 +169,7 @@ async function loadSharedFromGitHub(
   const total = candidates.length;
   let done = 0;
 
-  onProgress?.('Lade Projektdateien von GitHub…', 0, total);
+  onProgress?.(t('sharedLoader.stageLoadingGitHubFiles'), 0, total);
 
   await runWithConcurrency(candidates, 6, async (item) => {
     const isBinary = isBinaryProjectFile(item.relPath);
@@ -192,9 +197,7 @@ async function loadSharedFromGitHub(
   });
 
   if (countScadFiles(files) === 0) {
-    throw new Error(
-      'In diesem GitHub-Repository (bzw. dem gewählten Unterordner) wurden keine .scad-Dateien gefunden.'
-    );
+    throw new Error(t('sharedLoader.noScadGitHub'));
   }
 
   const resolvedFile = resolveTargetFilePath(files, target.file, subPath);
@@ -244,11 +247,11 @@ async function loadSharedFromDrive(
     throw new SharedLoadAuthRequiredError(
       'gdrive',
       'no_api_key',
-      'Um diesen Google-Drive-Link zu öffnen, melde dich kurz mit Google an (oder hinterlege einen Google Drive API-Key).'
+      t('shared.authReason.driveNoApiKey')
     );
   }
 
-  onProgress?.('Lade Google-Drive-Metadaten…');
+  onProgress?.(t('sharedLoader.stageDriveMeta'));
   let meta: DriveItemMetadata;
   try {
     meta = await drive.getItemMetadata(target.driveId, authMode);
@@ -266,7 +269,7 @@ async function loadSharedFromDrive(
             throw new SharedLoadAuthRequiredError(
               'gdrive',
               'forbidden_or_private',
-              'Dieser Google-Drive-Ordner bzw. diese Datei ist nicht öffentlich freigegeben. Melde dich erneut mit Google an, um darauf zuzugreifen.'
+              t('shared.authReason.driveForbidden')
             );
           }
           throw fallbackErr;
@@ -275,7 +278,7 @@ async function loadSharedFromDrive(
         throw new SharedLoadAuthRequiredError(
           'gdrive',
           'missing_auth',
-          'Google-Drive-Sitzung abgelaufen. Bitte melde dich erneut mit Google an.'
+          t('shared.authReason.driveMissingAuth')
         );
       }
     } else if (
@@ -286,7 +289,7 @@ async function loadSharedFromDrive(
       throw new SharedLoadAuthRequiredError(
         'gdrive',
         'forbidden_or_private',
-        'Dieser Google-Drive-Ordner bzw. diese Datei ist nicht öffentlich freigegeben. Melde dich mit Google an, falls der Zugriff für dein Konto freigegeben wurde.'
+        t('shared.authReason.driveForbidden')
       );
     } else {
       throw err;
@@ -297,11 +300,11 @@ async function loadSharedFromDrive(
   const isFolder = meta.mimeType === DRIVE_FOLDER_MIME;
 
   if (isFolder) {
-    onProgress?.(`Durchsuche Ordner „${meta.name}“…`);
+    onProgress?.(t('sharedLoader.stageScanningFolder', { name: meta.name }));
     const tree = await drive.listFolderTreeRecursiveWithAuth(meta.id, authMode);
     const total = tree.files.length;
     let done = 0;
-    onProgress?.('Lade Dateien von Google Drive…', 0, total);
+    onProgress?.(t('sharedLoader.stageLoadingDriveFiles'), 0, total);
 
     await runWithConcurrency(tree.files, 4, async (rf) => {
       const content = await drive.downloadFileWithAuth(
@@ -314,7 +317,7 @@ async function loadSharedFromDrive(
       onProgress?.(rf.relPath, done, total);
     });
   } else if (/\.zip$/i.test(meta.name)) {
-    onProgress?.(`Lade Archiv „${meta.name}“…`, 0, 1);
+    onProgress?.(t('sharedLoader.stageLoadingArchive', { name: meta.name }), 0, 1);
     const rawZip = await drive.downloadFileWithAuth(meta.id, true, authMode);
     const zipBytes = rawZip instanceof Uint8Array ? rawZip : new Uint8Array(0);
     const zip = await JSZip.loadAsync(zipBytes);
@@ -331,7 +334,7 @@ async function loadSharedFromDrive(
     files = stripCommonRootFolder(rawFilesMap);
     onProgress?.(meta.name, 1, 1);
   } else if (isSupportedProjectFile(meta.name)) {
-    onProgress?.(`Lade Datei „${meta.name}“…`, 0, 1);
+    onProgress?.(t('sharedLoader.stageLoadingFile', { name: meta.name }), 0, 1);
     const content = await drive.downloadFileWithAuth(
       meta.id,
       isBinaryProjectFile(meta.name),
@@ -340,18 +343,16 @@ async function loadSharedFromDrive(
     files[meta.name] = content;
     onProgress?.(meta.name, 1, 1);
   } else {
-    throw new Error(
-      `Die verlinkte Google-Drive-Datei „${meta.name}“ ist weder ein Ordner noch eine unterstützte .scad- oder .zip-Datei.`
-    );
+    throw new Error(t('sharedLoader.unsupportedDriveItem', { name: meta.name }));
   }
 
   if (countScadFiles(files) === 0) {
-    throw new Error('In diesem Google-Drive-Projekt wurden keine .scad-Dateien gefunden.');
+    throw new Error(t('sharedLoader.noScadDrive'));
   }
 
   const resolvedFile = resolveTargetFilePath(files, target.file);
   const displayName =
-    target.name?.trim() || meta.name.replace(/\.(scad|zip)$/i, '') || 'Geteiltes Projekt';
+    target.name?.trim() || meta.name.replace(/\.(scad|zip)$/i, '') || t('sharedLoader.defaultName');
 
   return {
     target,

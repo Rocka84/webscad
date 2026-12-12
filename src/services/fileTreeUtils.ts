@@ -2,9 +2,13 @@ import {
   ProjectFileContent,
   findCompanionPresetJson,
   getFileByteLength,
-  isBinaryProjectFile
+  isBinaryProjectFile,
+  normalizeRelativePath
 } from './projectUtils';
 import { isFontFile, parseFontMetadata } from './fontUtils';
+import { t } from '../i18n';
+
+export { normalizeRelativePath };
 
 export interface FolderTreeNode {
   type: 'folder';
@@ -32,23 +36,6 @@ export interface FileTreeNodeItem {
 export type FileTreeNode = FolderTreeNode | FileTreeNodeItem;
 
 /**
- * Normalizes a project-relative path (forward slashes, collapsed separators, no traversal).
- * Returns an empty string if the path contains traversal segments ('.' or '..').
- */
-export function normalizeRelativePath(raw: string): string {
-  const replaced = raw.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
-  if (!replaced) return '';
-  const segments = replaced.split('/');
-  for (const seg of segments) {
-    const trimmed = seg.trim();
-    if (!trimmed || trimmed === '.' || trimmed === '..') {
-      return '';
-    }
-  }
-  return segments.map((s) => s.trim()).join('/');
-}
-
-/**
  * Validates user-entered relative file paths (supports nested folders like "parts/lid.scad").
  */
 export function validateRelativePath(
@@ -56,13 +43,13 @@ export function validateRelativePath(
 ): { valid: boolean; normalized: string; error?: string } {
   const trimmedRaw = raw.trim();
   if (!trimmedRaw) {
-    return { valid: false, normalized: '', error: 'Bitte einen Dateinamen eingeben.' };
+    return { valid: false, normalized: '', error: t('validation.enterFileName') };
   }
   if (/[<>:"|?*\x00-\x1f]/.test(trimmedRaw)) {
     return {
       valid: false,
       normalized: '',
-      error: 'Der Pfad enthält unzulässige Sonderzeichen (< > : " | ? *).'
+      error: t('validation.invalidChars')
     };
   }
   const normalized = normalizeRelativePath(trimmedRaw);
@@ -70,7 +57,7 @@ export function validateRelativePath(
     return {
       valid: false,
       normalized: '',
-      error: 'Ungültiger Pfad (Ordnerwechsel wie ".." sind nicht erlaubt).'
+      error: t('validation.invalidRelative')
     };
   }
   const segments = normalized.split('/');
@@ -79,7 +66,7 @@ export function validateRelativePath(
       return {
         valid: false,
         normalized: '',
-        error: 'Datei- und Ordnernamen dürfen nicht mit einem Punkt enden.'
+        error: t('validation.trailingDot')
       };
     }
   }
@@ -189,7 +176,7 @@ export function buildFileTree(
     const isBinary = isBinaryProjectFile(path) || content instanceof Uint8Array;
     let fontFamily: string | undefined;
     if (isFont && content instanceof Uint8Array) {
-      fontFamily = parseFontMetadata(content, name).family || undefined;
+      fontFamily = parseFontMetadata(content, name, t('fonts.unknownFont')).family || undefined;
     }
 
     let profileCount = 0;
@@ -246,7 +233,7 @@ export function sanitizeDownloadName(name: string): string {
     .trim()
     .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
     .replace(/^\.+|\.+$/g, '');
-  return cleaned || 'WebSCAD_Projekt';
+  return cleaned || t('common.downloadProjectFallback');
 }
 
 /**

@@ -10,6 +10,8 @@ import {
 } from '@codemirror/autocomplete';
 import { ProjectFileContent, fileContentToString } from './projectUtils';
 import { WEBSCAD_VERSION_INFO } from './runtimeVars';
+import { DEFAULT_LOCALE, SupportedLocale, getCurrentLocale, interpolate, t } from '../i18n';
+import { BUILTIN_DOCS_BY_LOCALE, type BuiltinSymbolKey } from '../i18n/completions';
 
 const [WEBSCAD_VER_MAJOR, WEBSCAD_VER_MINOR, WEBSCAD_VER_PATCH] = WEBSCAD_VERSION_INFO.vector;
 
@@ -42,6 +44,7 @@ export interface OpenScadWorkspaceContext {
   activeFilePath?: string;
   projectFiles?: Record<string, ProjectFileContent>;
   installedLibraries?: Record<string, string>;
+  locale?: SupportedLocale;
 }
 
 export interface EnclosingCallContext {
@@ -76,30 +79,27 @@ export interface HoverDocResult {
   symbol: OpenScadSymbol;
 }
 
-export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
+const OPENSCAD_BASE_BUILTINS: OpenScadSymbol[] = [
   // 3D Primitives
   {
     name: 'cube',
     kind: 'module',
     signature: 'cube(size = [x, y, z], center = false)',
-    description: 'Erzeugt einen Quader oder Würfel ab dem Ursprung bzw. zentriert.',
-    params: [
-      { name: 'size', defaultValue: '1', description: 'Seitenlänge oder Vektor [x, y, z]' },
-      { name: 'center', defaultValue: 'false', description: 'Am Koordinatenursprung zentrieren' }
-    ],
+    description: '',
+    params: [{ name: 'size', defaultValue: '1' }, { name: 'center', defaultValue: 'false' }],
     snippet: 'cube([${1:10}, ${2:10}, ${3:10}], center = ${4:true});'
   },
   {
     name: 'sphere',
     kind: 'module',
     signature: 'sphere(r = 1 | d = 2, $fn, $fa, $fs)',
-    description: 'Erzeugt eine Kugel mit Radius r oder Durchmesser d.',
+    description: '',
     params: [
-      { name: 'r', defaultValue: '1', description: 'Radius der Kugel' },
-      { name: 'd', description: 'Durchmesser (alternativ zu r)' },
-      { name: '$fn', description: 'Anzahl der Segmente' },
-      { name: '$fa', description: 'Minimaler Winkel je Fragment' },
-      { name: '$fs', description: 'Minimale Segmentgröße' }
+      { name: 'r', defaultValue: '1' },
+      { name: 'd' },
+      { name: '$fn' },
+      { name: '$fa' },
+      { name: '$fs' }
     ],
     snippet: 'sphere(r = ${1:10});'
   },
@@ -107,16 +107,16 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'cylinder',
     kind: 'module',
     signature: 'cylinder(h = 1, r1 = 1, r2 = 1, center = false | r, d, d1, d2)',
-    description: 'Erzeugt einen Zylinder oder Kegelstumpf.',
+    description: '',
     params: [
-      { name: 'h', defaultValue: '1', description: 'Höhe entlang der Z-Achse' },
-      { name: 'r1', defaultValue: '1', description: 'Unterer Radius' },
-      { name: 'r2', defaultValue: '1', description: 'Oberer Radius' },
-      { name: 'center', defaultValue: 'false', description: 'Vertikal auf Z = 0 zentrieren' },
-      { name: 'r', description: 'Einheitlicher Radius (setzt r1 = r2 = r)' },
-      { name: 'd', description: 'Einheitlicher Durchmesser' },
-      { name: 'd1', description: 'Unterer Durchmesser' },
-      { name: 'd2', description: 'Oberer Durchmesser' }
+      { name: 'h', defaultValue: '1' },
+      { name: 'r1', defaultValue: '1' },
+      { name: 'r2', defaultValue: '1' },
+      { name: 'center', defaultValue: 'false' },
+      { name: 'r' },
+      { name: 'd' },
+      { name: 'd1' },
+      { name: 'd2' }
     ],
     snippet: 'cylinder(h = ${1:20}, r = ${2:10}, center = ${3:true});'
   },
@@ -124,11 +124,11 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'polyhedron',
     kind: 'module',
     signature: 'polyhedron(points = [...], faces = [...], convexity = 1)',
-    description: 'Erzeugt einen beliebigen 3D-Vielflächner aus Punkten und Flächen-Indizes.',
+    description: '',
     params: [
-      { name: 'points', description: 'Liste von 3D-Eckpunkten [x, y, z]' },
-      { name: 'faces', description: 'Liste der Flächen als Punkt-Indizes' },
-      { name: 'convexity', defaultValue: '1', description: 'Konvexitäts-Hinweis für Preview' }
+      { name: 'points' },
+      { name: 'faces' },
+      { name: 'convexity', defaultValue: '1' }
     ],
     snippet: 'polyhedron(points = [${1}], faces = [${2}], convexity = ${3:1});'
   },
@@ -138,34 +138,27 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'circle',
     kind: 'module',
     signature: 'circle(r = 1 | d = 2, $fn, $fa, $fs)',
-    description: 'Erzeugt eine 2D-Kreisfläche in der XY-Ebene.',
-    params: [
-      { name: 'r', defaultValue: '1', description: 'Kreisradius' },
-      { name: 'd', description: 'Kreisdurchmesser' },
-      { name: '$fn', description: 'Anzahl der Segmente (z. B. 6 für Sechseck)' }
-    ],
+    description: '',
+    params: [{ name: 'r', defaultValue: '1' }, { name: 'd' }, { name: '$fn' }],
     snippet: 'circle(r = ${1:10});'
   },
   {
     name: 'square',
     kind: 'module',
     signature: 'square(size = [x, y], center = false)',
-    description: 'Erzeugt ein 2D-Rechteck oder Quadrat in der XY-Ebene.',
-    params: [
-      { name: 'size', defaultValue: '1', description: 'Seitenlänge oder Vektor [x, y]' },
-      { name: 'center', defaultValue: 'false', description: 'Am Ursprung zentrieren' }
-    ],
+    description: '',
+    params: [{ name: 'size', defaultValue: '1' }, { name: 'center', defaultValue: 'false' }],
     snippet: 'square([${1:10}, ${2:10}], center = ${3:true});'
   },
   {
     name: 'polygon',
     kind: 'module',
     signature: 'polygon(points = [...], paths = undef, convexity = 1)',
-    description: 'Erzeugt ein 2D-Polygon aus Koordinaten (optional mit Löchern via paths).',
+    description: '',
     params: [
-      { name: 'points', description: 'Liste von 2D-Punkten [x, y]' },
-      { name: 'paths', defaultValue: 'undef', description: 'Index-Pfade für Außenkontur und Löcher' },
-      { name: 'convexity', defaultValue: '1', description: 'Konvexität für Rendering' }
+      { name: 'points' },
+      { name: 'paths', defaultValue: 'undef' },
+      { name: 'convexity', defaultValue: '1' }
     ],
     snippet: 'polygon(points = [${1:[0, 0], [10, 0], [5, 10]}]);'
   },
@@ -173,17 +166,17 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'text',
     kind: 'module',
     signature: 'text(text, size = 10, font = "", halign = "left", valign = "baseline", spacing = 1, direction = "ltr")',
-    description: 'Erzeugt 2D-Textgeometrie (z. B. für linear_extrude).',
+    description: '',
     params: [
-      { name: 'text', description: 'Darzustellender Text' },
-      { name: 'size', defaultValue: '10', description: 'Schrifthöhe' },
-      { name: 'font', defaultValue: '""', description: 'Schriftart (z. B. "Liberation Sans")' },
-      { name: 'halign', defaultValue: '"left"', description: '"left", "center" oder "right"' },
-      { name: 'valign', defaultValue: '"baseline"', description: '"top", "center", "baseline" oder "bottom"' },
-      { name: 'spacing', defaultValue: '1', description: 'Zeichenabstand-Faktor' },
-      { name: 'direction', defaultValue: '"ltr"', description: 'Schreibrichtung ("ltr", "rtl", "ttb", "btt")' },
-      { name: 'language', defaultValue: '"en"', description: 'Sprachcode' },
-      { name: 'script', defaultValue: '"latin"', description: 'Schriftsystem' }
+      { name: 'text' },
+      { name: 'size', defaultValue: '10' },
+      { name: 'font', defaultValue: '""' },
+      { name: 'halign', defaultValue: '"left"' },
+      { name: 'valign', defaultValue: '"baseline"' },
+      { name: 'spacing', defaultValue: '1' },
+      { name: 'direction', defaultValue: '"ltr"' },
+      { name: 'language', defaultValue: '"en"' },
+      { name: 'script', defaultValue: '"latin"' }
     ],
     snippet: 'text("${1:WebSCAD}", size = ${2:10}, halign = "${3:center}", valign = "${4:center}");'
   },
@@ -193,107 +186,94 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'translate',
     kind: 'module',
     signature: 'translate(v = [x, y, z])',
-    description: 'Verschiebt Kind-Objekte entlang des Vektors [x, y, z].',
-    params: [{ name: 'v', description: 'Verschiebungsvektor [x, y, z]' }],
+    description: '',
+    params: [{ name: 'v' }],
     snippet: 'translate([${1:0}, ${2:0}, ${3:0}]) ${0}'
   },
   {
     name: 'rotate',
     kind: 'module',
     signature: 'rotate(a = [x, y, z], v = [vx, vy, vz])',
-    description: 'Dreht Kind-Objekte um Winkel a (Grad) oder um Achse v.',
-    params: [
-      { name: 'a', description: 'Drehwinkel in Grad (Skalar oder [x, y, z])' },
-      { name: 'v', description: 'Optionale Drehachse [x, y, z], wenn a ein Skalar ist' }
-    ],
+    description: '',
+    params: [{ name: 'a' }, { name: 'v' }],
     snippet: 'rotate([${1:0}, ${2:0}, ${3:90}]) ${0}'
   },
   {
     name: 'scale',
     kind: 'module',
     signature: 'scale(v = [x, y, z])',
-    description: 'Skaliert Kind-Objekte entlang der Achsen.',
-    params: [{ name: 'v', description: 'Skalierungsfaktor oder Vektor [x, y, z]' }],
+    description: '',
+    params: [{ name: 'v' }],
     snippet: 'scale([${1:1}, ${2:1}, ${3:1}]) ${0}'
   },
   {
     name: 'resize',
     kind: 'module',
     signature: 'resize(newsize = [x, y, z], auto = false)',
-    description: 'Passt die Kind-Geometrie exakt auf die Zielgröße newsize an.',
-    params: [
-      { name: 'newsize', description: 'Zielabmessungen [x, y, z] (0 = unverändert/auto)' },
-      { name: 'auto', defaultValue: 'false', description: 'Proportionale Achsen-Anpassung (Bool oder [x, y, z])' }
-    ],
+    description: '',
+    params: [{ name: 'newsize' }, { name: 'auto', defaultValue: 'false' }],
     snippet: 'resize([${1:20}, ${2:0}, ${3:0}], auto = ${4:true}) ${0}'
   },
   {
     name: 'mirror',
     kind: 'module',
     signature: 'mirror(v = [x, y, z])',
-    description: 'Spiegelt Kind-Objekte an der Ebene mit Normalenvektor v.',
-    params: [{ name: 'v', description: 'Normalenvektor der Spiegelebene' }],
+    description: '',
+    params: [{ name: 'v' }],
     snippet: 'mirror([${1:1}, ${2:0}, ${3:0}]) ${0}'
   },
   {
     name: 'multmatrix',
     kind: 'module',
     signature: 'multmatrix(m = [...])',
-    description: 'Wendet eine affine 4×4-Transformationsmatrix m auf Kind-Objekte an.',
-    params: [{ name: 'm', description: '4×4 Transformationsmatrix (Liste von 4 Zeilen à 4 Werten)' }],
+    description: '',
+    params: [{ name: 'm' }],
     snippet: 'multmatrix(${1:m}) ${0}'
   },
   {
     name: 'color',
     kind: 'module',
     signature: 'color(c = "colorname" | [r, g, b, a], alpha = 1.0)',
-    description: 'Färbt Kind-Objekte in der F5-Vorschau ein (z. B. "red" oder [r, g, b]).',
-    params: [
-      { name: 'c', description: 'Farbname, Hex-String oder [r, g, b] / [r, g, b, a] (0..1)' },
-      { name: 'alpha', defaultValue: '1.0', description: 'Deckkraft von 0.0 (unsichtbar) bis 1.0' }
-    ],
+    description: '',
+    params: [{ name: 'c' }, { name: 'alpha', defaultValue: '1.0' }],
     snippet: 'color("${1:gold}", alpha = ${2:1.0}) ${0}'
   },
   {
     name: 'offset',
     kind: 'module',
     signature: 'offset(r = 0 | delta = 0, chamfer = false)',
-    description: 'Erweitert oder verkleinert 2D-Konturen nach außen/innen (z. B. für Abrundungen).',
-    params: [
-      { name: 'r', description: 'Abrundungsradius (positiv = nach außen, negativ = nach innen)' },
-      { name: 'delta', description: 'Linearer Versatz ohne Kreisbogen' },
-      { name: 'chamfer', defaultValue: 'false', description: 'Ecken bei delta abfasen' }
-    ],
+    description: '',
+    params: [{ name: 'r' }, { name: 'delta' }, { name: 'chamfer', defaultValue: 'false' }],
     snippet: 'offset(r = ${1:2}) ${0}'
   },
   {
     name: 'hull',
     kind: 'module',
     signature: 'hull() { ... }',
-    description: 'Bildet die konvexe Hülle um alle enthaltenen Kind-Objekte.',
+    description: '',
     snippet: 'hull() {\n  ${0}\n}'
   },
   {
     name: 'minkowski',
     kind: 'module',
     signature: 'minkowski(convexity = 2) { ... }',
-    description: 'Bildet die Minkowski-Summe der Kind-Objekte (z. B. Kantenverrundung).',
-    params: [{ name: 'convexity', defaultValue: '2', description: 'Konvexitäts-Hinweis' }],
+    description: '',
+    params: [{ name: 'convexity', defaultValue: '2' }],
     snippet: 'minkowski() {\n  ${0}\n}'
   },
   {
     name: 'linear_extrude',
     kind: 'module',
     signature: 'linear_extrude(height = 10, center = false, convexity = 10, twist = 0, slices = 20, scale = 1.0)',
-    description: 'Extrudiert 2D-Objekte linear in die Z-Richtung zu 3D-Geometrie.',
+    description: '',
     params: [
-      { name: 'height', defaultValue: '1', description: 'Extrusionshöhe (muss > 0 sein)' },
-      { name: 'center', defaultValue: 'false', description: 'Entlang Z = 0 zentrieren' },
-      { name: 'convexity', defaultValue: '10', description: 'Konvexität für F5-Preview' },
-      { name: 'twist', defaultValue: '0', description: 'Verdrehung in Grad über die Höhe' },
-      { name: 'slices', description: 'Unterteilungen entlang Z bei twist/scale' },
-      { name: 'scale', defaultValue: '1.0', description: 'Skalierung der Oberseite (Skalar oder [x, y])' },
-      { name: '$fn', description: 'Auflösung für Bögen / Twist' }
+      { name: 'height', defaultValue: '1' },
+      { name: 'center', defaultValue: 'false' },
+      { name: 'convexity', defaultValue: '10' },
+      { name: 'twist', defaultValue: '0' },
+      { name: 'slices' },
+      { name: 'scale', defaultValue: '1.0' },
+      { name: '$fn' }
     ],
     snippet: 'linear_extrude(height = ${1:10}, center = ${2:false}) {\n  ${0}\n}'
   },
@@ -301,11 +281,11 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'rotate_extrude',
     kind: 'module',
     signature: 'rotate_extrude(angle = 360, convexity = 2, $fn)',
-    description: 'Rotiert 2D-Geometrie (X >= 0) um die Z-Achse zu einem Drehkörper.',
+    description: '',
     params: [
-      { name: 'angle', defaultValue: '360', description: 'Rotationswinkel in Grad' },
-      { name: 'convexity', defaultValue: '2', description: 'Konvexität für F5-Preview' },
-      { name: '$fn', description: 'Anzahl der Rotationssegmente' }
+      { name: 'angle', defaultValue: '360' },
+      { name: 'convexity', defaultValue: '2' },
+      { name: '$fn' }
     ],
     snippet: 'rotate_extrude(angle = ${1:360}, convexity = ${2:4}) {\n  ${0}\n}'
   },
@@ -313,28 +293,28 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'projection',
     kind: 'module',
     signature: 'projection(cut = false) { ... }',
-    description: 'Projiziert 3D-Objekte auf die XY-Ebene (oder schneidet bei Z = 0 mit cut = true).',
-    params: [{ name: 'cut', defaultValue: 'false', description: 'true = Schnitt bei Z = 0, false = Schattenriss' }],
+    description: '',
+    params: [{ name: 'cut', defaultValue: 'false' }],
     snippet: 'projection(cut = ${1:false}) ${0}'
   },
   {
     name: 'render',
     kind: 'module',
     signature: 'render(convexity = 1) { ... }',
-    description: 'Erzwingt vorzeitige Geometrie-Auswertung auch in der F5-Vorschau.',
-    params: [{ name: 'convexity', defaultValue: '1', description: 'Konvexität für OpenCSG-Darstellung' }],
+    description: '',
+    params: [{ name: 'convexity', defaultValue: '1' }],
     snippet: 'render(convexity = ${1:2}) {\n  ${0}\n}'
   },
   {
     name: 'surface',
     kind: 'module',
     signature: 'surface(file = "heightmap.dat", center = false, invert = false, convexity = 1)',
-    description: 'Erzeugt ein 3D-Höhenprofil aus einer Bild- oder Text-Höhendatei.',
+    description: '',
     params: [
-      { name: 'file', description: 'Pfad zur PNG- oder DAT-Datei' },
-      { name: 'center', defaultValue: 'false', description: 'In X/Y zentrieren' },
-      { name: 'invert', defaultValue: 'false', description: 'Höhenwerte invertieren' },
-      { name: 'convexity', defaultValue: '1', description: 'Konvexitäts-Hinweis' }
+      { name: 'file' },
+      { name: 'center', defaultValue: 'false' },
+      { name: 'invert', defaultValue: 'false' },
+      { name: 'convexity', defaultValue: '1' }
     ],
     snippet: 'surface(file = "${1:heightmap.png}", center = ${2:true});'
   },
@@ -342,13 +322,13 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'import',
     kind: 'module',
     signature: 'import(file = "part.stl", convexity = 3, center = false)',
-    description: 'Importiert eine externe 3D/2D-Datei (.stl, .3mf, .svg, .dxf, .off, .amf).',
+    description: '',
     params: [
-      { name: 'file', description: 'Relativer Pfad zur Projektdatei' },
-      { name: 'convexity', defaultValue: '1', description: 'Konvexitäts-Hinweis für Preview' },
-      { name: 'layer', description: 'Optionaler DXF/SVG-Layer' },
-      { name: 'dpi', description: 'Auflösung für SVG-Import' },
-      { name: 'center', defaultValue: 'false', description: 'Importiertes Objekt zentrieren (je nach Format)' }
+      { name: 'file' },
+      { name: 'convexity', defaultValue: '1' },
+      { name: 'layer' },
+      { name: 'dpi' },
+      { name: 'center', defaultValue: 'false' }
     ],
     snippet: 'import("${1:file.stl}", convexity = ${2:3});'
   },
@@ -356,8 +336,8 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'children',
     kind: 'module',
     signature: 'children(idx)',
-    description: 'Rendert die an ein benutzerdefiniertes Modul übergebenen Kind-Module.',
-    params: [{ name: 'idx', description: 'Optionaler Index oder Index-Bereich des Kindes' }],
+    description: '',
+    params: [{ name: 'idx' }],
     snippet: 'children();'
   },
 
@@ -366,21 +346,21 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'union',
     kind: 'module',
     signature: 'union() { ... }',
-    description: 'Vereinigt alle enthaltenen Kind-Objekte zu einem Körper.',
+    description: '',
     snippet: 'union() {\n  ${0}\n}'
   },
   {
     name: 'difference',
     kind: 'module',
     signature: 'difference() { ... }',
-    description: 'Zieht alle nachfolgenden Kind-Objekte vom ersten Kind-Objekt ab.',
+    description: '',
     snippet: 'difference() {\n  ${0}\n}'
   },
   {
     name: 'intersection',
     kind: 'module',
     signature: 'intersection() { ... }',
-    description: 'Bildet die Schnittmenge aller enthaltenen Kind-Objekte.',
+    description: '',
     snippet: 'intersection() {\n  ${0}\n}'
   },
 
@@ -389,195 +369,136 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'module',
     kind: 'keyword',
     signature: 'module name(params) { ... }',
-    description: 'Definiert ein wiederverwendbares OpenSCAD-Geometriemodul.',
+    description: '',
     snippet: 'module ${1:my_module}(${2}) {\n  ${0}\n}'
   },
   {
     name: 'function',
     kind: 'keyword',
     signature: 'function name(params) = expr;',
-    description: 'Definiert eine mathematische oder Listen-Funktion.',
+    description: '',
     snippet: 'function ${1:my_func}(${2:x}) = ${0};'
   },
   {
     name: 'for',
     kind: 'keyword',
     signature: 'for (i = [start : step : end]) { ... }',
-    description: 'Wiederholt Geometrie oder Werte in einer Schleife.',
+    description: '',
     snippet: 'for (${1:i} = [${2:0} : ${3:10}]) {\n  ${0}\n}'
   },
   {
     name: 'intersection_for',
     kind: 'keyword',
     signature: 'intersection_for(i = [start : end]) { ... }',
-    description: 'Bildet die Schnittmenge über alle Schleifendurchläufe.',
+    description: '',
     snippet: 'intersection_for(${1:i} = [${2:0} : ${3:5}]) {\n  ${0}\n}'
   },
   {
     name: 'if',
     kind: 'keyword',
     signature: 'if (condition) { ... }',
-    description: 'Bedingte Ausführung von Geometrie oder Zweigen.',
+    description: '',
     snippet: 'if (${1:condition}) {\n  ${0}\n}'
   },
   {
     name: 'else',
     kind: 'keyword',
     signature: 'else { ... }',
-    description: 'Alternativzweig nach einer if-Bedingung.',
+    description: '',
     snippet: 'else {\n  ${0}\n}'
   },
   {
     name: 'let',
     kind: 'keyword',
     signature: 'let (a = expr1, b = expr2) ...',
-    description: 'Bindet lokale Hilfsvariablen innerhalb eines Ausdrucks oder Moduls.',
+    description: '',
     snippet: 'let (${1:x = 1}) ${0}'
   },
   {
     name: 'each',
     kind: 'keyword',
     signature: '[for (...) each list]',
-    description: 'Entpackt Unterlisten flach innerhalb einer List-Comprehension.',
+    description: '',
     snippet: 'each '
   },
   {
     name: 'include',
     kind: 'keyword',
-    signature: 'include <datei.scad>',
-    description: 'Bindet Module, Funktionen UND Top-Level-Variablen einer Datei ein (inkl. Code-Ausführung).',
+    signature: 'include <file.scad>',
+    description: '',
     snippet: 'include <${1:library.scad}>'
   },
   {
     name: 'use',
     kind: 'keyword',
-    signature: 'use <datei.scad>',
-    description: 'Importiert nur Module und Funktionen einer Bibliothek ohne globale Variablen.',
+    signature: 'use <file.scad>',
+    description: '',
     snippet: 'use <${1:library.scad}>'
   },
   {
     name: 'assert',
     kind: 'keyword',
     signature: 'assert(condition, message)',
-    description: 'Prüft eine Bedingung und bricht mit message ab, falls false.',
-    params: [
-      { name: 'condition', description: 'Zu prüfender Wahrheitswert' },
-      { name: 'message', description: 'Fehlermeldung bei Fehlschlag' }
-    ],
-    snippet: 'assert(${1:condition}, "${2:Ungültiger Wert}");'
+    description: '',
+    params: [{ name: 'condition' }, { name: 'message' }],
+    snippet: 'assert(${1:condition}, "${2:Invalid value}");'
   },
   {
     name: 'echo',
     kind: 'keyword',
     signature: 'echo(...)',
-    description: 'Schreibt Debug-Werte in die OpenSCAD-Konsole.',
+    description: '',
     snippet: 'echo(${1});'
   },
 
   // Special Variables
-  {
-    name: '$fn',
-    kind: 'special',
-    signature: '$fn = 32',
-    description: 'Feste Anzahl an Segmenten für Kreise, Kugeln und Zylinder (> 0 überschreibt $fa/$fs).'
-  },
-  {
-    name: '$fa',
-    kind: 'special',
-    signature: '$fa = 12',
-    description: 'Minimaler Winkel in Grad pro Kreissegment (Standard: 12).'
-  },
-  {
-    name: '$fs',
-    kind: 'special',
-    signature: '$fs = 2',
-    description: 'Minimale Kantenlänge pro Kreissegment in mm (Standard: 2).'
-  },
-  {
-    name: '$preview',
-    kind: 'special',
-    signature: '$preview -> bool',
-    description: 'true im Vorschau-Modus (F5), false beim vollen Render / Export (F6).'
-  },
-  {
-    name: '$t',
-    kind: 'special',
-    signature: '$t -> 0..1',
-    description: 'Animations-Fortschritt zwischen 0 und 1.'
-  },
-  {
-    name: '$webscad',
-    kind: 'special',
-    signature: '$webscad -> true',
-    description:
-      'In WebSCAD immer true (in Desktop-OpenSCAD undef). Warnungsfreie Prüfung: !is_undef($webscad) && $webscad'
-  },
+  { name: '$fn', kind: 'special', signature: '$fn = 32', description: '' },
+  { name: '$fa', kind: 'special', signature: '$fa = 12', description: '' },
+  { name: '$fs', kind: 'special', signature: '$fs = 2', description: '' },
+  { name: '$preview', kind: 'special', signature: '$preview -> bool', description: '' },
+  { name: '$t', kind: 'special', signature: '$t -> 0..1', description: '' },
+  { name: '$webscad', kind: 'special', signature: '$webscad -> true', description: '' },
   {
     name: '$webscad_version',
     kind: 'special',
     signature: '$webscad_version -> [major, minor, patch]',
-    description: `WebSCAD-Version als Vektor [${WEBSCAD_VER_MAJOR}, ${WEBSCAD_VER_MINOR}, ${WEBSCAD_VER_PATCH}] (analog zu version(), vergleichbar mit >=).`
+    description: ''
   },
   {
     name: '$webscad_version_num',
     kind: 'special',
     signature: '$webscad_version_num -> number',
-    description: `WebSCAD-Version als Ganzzahl ${WEBSCAD_VERSION_INFO.num} (Major*10000 + Minor*100 + Patch, analog zu version_num()).`
+    description: ''
   },
-  {
-    name: '$children',
-    kind: 'special',
-    signature: '$children -> number',
-    description: 'Anzahl der an das aktuelle Modul übergebenen Kind-Module.'
-  },
-  {
-    name: '$vpr',
-    kind: 'special',
-    signature: '$vpr = [rx, ry, rz]',
-    description: 'Aktuelle Kamera-Rotation im Viewport.'
-  },
-  {
-    name: '$vpt',
-    kind: 'special',
-    signature: '$vpt = [tx, ty, tz]',
-    description: 'Aktueller Kamera-Zielpunkt (Translation) im Viewport.'
-  },
-  {
-    name: '$vpd',
-    kind: 'special',
-    signature: '$vpd = dist',
-    description: 'Aktuelle Kamera-Distanz.'
-  },
-  {
-    name: '$vpf',
-    kind: 'special',
-    signature: '$vpf = fov',
-    description: 'Kamera-Sichtfeld (Field of View) in Grad.'
-  },
+  { name: '$children', kind: 'special', signature: '$children -> number', description: '' },
+  { name: '$vpr', kind: 'special', signature: '$vpr = [rx, ry, rz]', description: '' },
+  { name: '$vpt', kind: 'special', signature: '$vpt = [tx, ty, tz]', description: '' },
+  { name: '$vpd', kind: 'special', signature: '$vpd = dist', description: '' },
+  { name: '$vpf', kind: 'special', signature: '$vpf = fov', description: '' },
 
   // Built-in Math, List, String & Type Functions
-  { name: 'abs', kind: 'function', signature: 'abs(x)', description: 'Betrag einer Zahl.', params: [{ name: 'x' }], snippet: 'abs(${1:x})' },
-  { name: 'sign', kind: 'function', signature: 'sign(x)', description: 'Vorzeichen von x (-1, 0 oder 1).', params: [{ name: 'x' }], snippet: 'sign(${1:x})' },
-  { name: 'sin', kind: 'function', signature: 'sin(degrees)', description: 'Sinus (Winkel in Grad).', params: [{ name: 'degrees' }], snippet: 'sin(${1:angle})' },
-  { name: 'cos', kind: 'function', signature: 'cos(degrees)', description: 'Cosinus (Winkel in Grad).', params: [{ name: 'degrees' }], snippet: 'cos(${1:angle})' },
-  { name: 'tan', kind: 'function', signature: 'tan(degrees)', description: 'Tangens (Winkel in Grad).', params: [{ name: 'degrees' }], snippet: 'tan(${1:angle})' },
-  { name: 'acos', kind: 'function', signature: 'acos(x)', description: 'Arkuskosinus (Ergebnis in Grad).', params: [{ name: 'x' }], snippet: 'acos(${1:x})' },
-  { name: 'asin', kind: 'function', signature: 'asin(x)', description: 'Arkussinus (Ergebnis in Grad).', params: [{ name: 'x' }], snippet: 'asin(${1:x})' },
-  { name: 'atan', kind: 'function', signature: 'atan(x)', description: 'Arkustangens (Ergebnis in Grad).', params: [{ name: 'x' }], snippet: 'atan(${1:x})' },
-  { name: 'atan2', kind: 'function', signature: 'atan2(y, x)', description: 'Vollkreis-Arkustangens von y/x in Grad (-180..180).', params: [{ name: 'y' }, { name: 'x' }], snippet: 'atan2(${1:y}, ${2:x})' },
-  { name: 'floor', kind: 'function', signature: 'floor(x)', description: 'Rundet zur nächstkleineren Ganzzahl ab.', params: [{ name: 'x' }], snippet: 'floor(${1:x})' },
-  { name: 'round', kind: 'function', signature: 'round(x)', description: 'Rundet auf die nächste Ganzzahl.', params: [{ name: 'x' }], snippet: 'round(${1:x})' },
-  { name: 'ceil', kind: 'function', signature: 'ceil(x)', description: 'Rundet zur nächstgrößeren Ganzzahl auf.', params: [{ name: 'x' }], snippet: 'ceil(${1:x})' },
-  { name: 'ln', kind: 'function', signature: 'ln(x)', description: 'Natürlicher Logarithmus zur Basis e.', params: [{ name: 'x' }], snippet: 'ln(${1:x})' },
-  { name: 'log', kind: 'function', signature: 'log(x)', description: 'Dekadischer Logarithmus zur Basis 10.', params: [{ name: 'x' }], snippet: 'log(${1:x})' },
-  { name: 'pow', kind: 'function', signature: 'pow(base, exponent)', description: 'Potenz base^exponent.', params: [{ name: 'base' }, { name: 'exponent' }], snippet: 'pow(${1:base}, ${2:exp})' },
-  { name: 'sqrt', kind: 'function', signature: 'sqrt(x)', description: 'Quadratwurzel von x.', params: [{ name: 'x' }], snippet: 'sqrt(${1:x})' },
-  { name: 'exp', kind: 'function', signature: 'exp(x)', description: 'Exponentialfunktion e^x.', params: [{ name: 'x' }], snippet: 'exp(${1:x})' },
+  { name: 'abs', kind: 'function', signature: 'abs(x)', description: '', params: [{ name: 'x' }], snippet: 'abs(${1:x})' },
+  { name: 'sign', kind: 'function', signature: 'sign(x)', description: '', params: [{ name: 'x' }], snippet: 'sign(${1:x})' },
+  { name: 'sin', kind: 'function', signature: 'sin(degrees)', description: '', params: [{ name: 'degrees' }], snippet: 'sin(${1:angle})' },
+  { name: 'cos', kind: 'function', signature: 'cos(degrees)', description: '', params: [{ name: 'degrees' }], snippet: 'cos(${1:angle})' },
+  { name: 'tan', kind: 'function', signature: 'tan(degrees)', description: '', params: [{ name: 'degrees' }], snippet: 'tan(${1:angle})' },
+  { name: 'acos', kind: 'function', signature: 'acos(x)', description: '', params: [{ name: 'x' }], snippet: 'acos(${1:x})' },
+  { name: 'asin', kind: 'function', signature: 'asin(x)', description: '', params: [{ name: 'x' }], snippet: 'asin(${1:x})' },
+  { name: 'atan', kind: 'function', signature: 'atan(x)', description: '', params: [{ name: 'x' }], snippet: 'atan(${1:x})' },
+  { name: 'atan2', kind: 'function', signature: 'atan2(y, x)', description: '', params: [{ name: 'y' }, { name: 'x' }], snippet: 'atan2(${1:y}, ${2:x})' },
+  { name: 'floor', kind: 'function', signature: 'floor(x)', description: '', params: [{ name: 'x' }], snippet: 'floor(${1:x})' },
+  { name: 'round', kind: 'function', signature: 'round(x)', description: '', params: [{ name: 'x' }], snippet: 'round(${1:x})' },
+  { name: 'ceil', kind: 'function', signature: 'ceil(x)', description: '', params: [{ name: 'x' }], snippet: 'ceil(${1:x})' },
+  { name: 'ln', kind: 'function', signature: 'ln(x)', description: '', params: [{ name: 'x' }], snippet: 'ln(${1:x})' },
+  { name: 'log', kind: 'function', signature: 'log(x)', description: '', params: [{ name: 'x' }], snippet: 'log(${1:x})' },
+  { name: 'pow', kind: 'function', signature: 'pow(base, exponent)', description: '', params: [{ name: 'base' }, { name: 'exponent' }], snippet: 'pow(${1:base}, ${2:exp})' },
+  { name: 'sqrt', kind: 'function', signature: 'sqrt(x)', description: '', params: [{ name: 'x' }], snippet: 'sqrt(${1:x})' },
+  { name: 'exp', kind: 'function', signature: 'exp(x)', description: '', params: [{ name: 'x' }], snippet: 'exp(${1:x})' },
   {
     name: 'rands',
     kind: 'function',
     signature: 'rands(min_value, max_value, value_count, seed_value)',
-    description: 'Erzeugt eine Liste gleichverteilter Zufallszahlen.',
+    description: '',
     params: [
       { name: 'min_value' },
       { name: 'max_value' },
@@ -586,28 +507,28 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     ],
     snippet: 'rands(${1:0}, ${2:1}, ${3:10})'
   },
-  { name: 'min', kind: 'function', signature: 'min(n1, n2, ... | list)', description: 'Kleinster Wert der Argumente oder Liste.', snippet: 'min(${1:a}, ${2:b})' },
-  { name: 'max', kind: 'function', signature: 'max(n1, n2, ... | list)', description: 'Größter Wert der Argumente oder Liste.', snippet: 'max(${1:a}, ${2:b})' },
-  { name: 'norm', kind: 'function', signature: 'norm(v)', description: 'Euklidische Länge (Betrag) eines Vektors v.', params: [{ name: 'v' }], snippet: 'norm(${1:v})' },
-  { name: 'cross', kind: 'function', signature: 'cross(a, b)', description: 'Kreuzprodukt zweier 2D- oder 3D-Vektoren.', params: [{ name: 'a' }, { name: 'b' }], snippet: 'cross(${1:a}, ${2:b})' },
-  { name: 'len', kind: 'function', signature: 'len(list_or_string)', description: 'Länge einer Liste oder Zeichenkette.', params: [{ name: 'v' }], snippet: 'len(${1:list})' },
-  { name: 'concat', kind: 'function', signature: 'concat(v1, v2, ...)', description: 'Verbindet mehrere Listen oder Werte zu einer Liste.', snippet: 'concat(${1:a}, ${2:b})' },
+  { name: 'min', kind: 'function', signature: 'min(n1, n2, ... | list)', description: '', snippet: 'min(${1:a}, ${2:b})' },
+  { name: 'max', kind: 'function', signature: 'max(n1, n2, ... | list)', description: '', snippet: 'max(${1:a}, ${2:b})' },
+  { name: 'norm', kind: 'function', signature: 'norm(v)', description: '', params: [{ name: 'v' }], snippet: 'norm(${1:v})' },
+  { name: 'cross', kind: 'function', signature: 'cross(a, b)', description: '', params: [{ name: 'a' }, { name: 'b' }], snippet: 'cross(${1:a}, ${2:b})' },
+  { name: 'len', kind: 'function', signature: 'len(list_or_string)', description: '', params: [{ name: 'v' }], snippet: 'len(${1:list})' },
+  { name: 'concat', kind: 'function', signature: 'concat(v1, v2, ...)', description: '', snippet: 'concat(${1:a}, ${2:b})' },
   {
     name: 'lookup',
     kind: 'function',
     signature: 'lookup(key, [[key, val], ...])',
-    description: 'Lineare Interpolation anhand einer Schlüssel-Wert-Tabelle.',
+    description: '',
     params: [{ name: 'key' }, { name: 'table' }],
     snippet: 'lookup(${1:key}, ${2:table})'
   },
-  { name: 'str', kind: 'function', signature: 'str(v1, v2, ...)', description: 'Wandelt Werte in eine zusammengesetzte Zeichenkette um.', snippet: 'str(${1})' },
-  { name: 'chr', kind: 'function', signature: 'chr(code_or_list)', description: 'Erzeugt Zeichen aus Unicode-Codepoints.', params: [{ name: 'v' }], snippet: 'chr(${1:65})' },
-  { name: 'ord', kind: 'function', signature: 'ord(string)', description: 'Liefert den Unicode-Codepoint des ersten Zeichens.', params: [{ name: 'str' }], snippet: 'ord(${1:"A"})' },
+  { name: 'str', kind: 'function', signature: 'str(v1, v2, ...)', description: '', snippet: 'str(${1})' },
+  { name: 'chr', kind: 'function', signature: 'chr(code_or_list)', description: '', params: [{ name: 'v' }], snippet: 'chr(${1:65})' },
+  { name: 'ord', kind: 'function', signature: 'ord(string)', description: '', params: [{ name: 'str' }], snippet: 'ord(${1:"A"})' },
   {
     name: 'search',
     kind: 'function',
     signature: 'search(match_value, string_or_vector, num_returns_per_match = 1, index_col_num = 0)',
-    description: 'Sucht Indizes passender Einträge in Strings oder Listen.',
+    description: '',
     params: [
       { name: 'match_value' },
       { name: 'string_or_vector' },
@@ -620,7 +541,7 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     name: 'textmetrics',
     kind: 'function',
     signature: 'textmetrics(text, size = 10, font = "", halign = "left", valign = "baseline")',
-    description: 'Liefert Abmessungen und Positionierungs-Metriken für einen Text.',
+    description: '',
     params: [
       { name: 'text' },
       { name: 'size', defaultValue: '10' },
@@ -630,25 +551,80 @@ export const OPENSCAD_BUILTINS: OpenScadSymbol[] = [
     ],
     snippet: 'textmetrics("${1:Text}", size = ${2:10})'
   },
-  { name: 'version', kind: 'function', signature: 'version()', description: 'Gibt die OpenSCAD-Version als Vektor [Jahr, Monat, Patch] zurück.', snippet: 'version()' },
-  { name: 'version_num', kind: 'function', signature: 'version_num()', description: 'Gibt die OpenSCAD-Version als Ganzzahl YYYYMMDD zurück.', snippet: 'version_num()' },
-  { name: 'is_undef', kind: 'function', signature: 'is_undef(x)', description: 'Prüft, ob x undefiniert ist.', params: [{ name: 'x' }], snippet: 'is_undef(${1:x})' },
-  { name: 'is_bool', kind: 'function', signature: 'is_bool(x)', description: 'Prüft, ob x ein Wahrheitswert ist.', params: [{ name: 'x' }], snippet: 'is_bool(${1:x})' },
-  { name: 'is_num', kind: 'function', signature: 'is_num(x)', description: 'Prüft, ob x eine Zahl ist.', params: [{ name: 'x' }], snippet: 'is_num(${1:x})' },
-  { name: 'is_string', kind: 'function', signature: 'is_string(x)', description: 'Prüft, ob x eine Zeichenkette ist.', params: [{ name: 'x' }], snippet: 'is_string(${1:x})' },
-  { name: 'is_list', kind: 'function', signature: 'is_list(x)', description: 'Prüft, ob x eine Liste/ein Vektor ist.', params: [{ name: 'x' }], snippet: 'is_list(${1:x})' },
-  { name: 'is_function', kind: 'function', signature: 'is_function(x)', description: 'Prüft, ob x ein Funktions-Literal ist.', params: [{ name: 'x' }], snippet: 'is_function(${1:x})' },
+  { name: 'version', kind: 'function', signature: 'version()', description: '', snippet: 'version()' },
+  { name: 'version_num', kind: 'function', signature: 'version_num()', description: '', snippet: 'version_num()' },
+  { name: 'is_undef', kind: 'function', signature: 'is_undef(x)', description: '', params: [{ name: 'x' }], snippet: 'is_undef(${1:x})' },
+  { name: 'is_bool', kind: 'function', signature: 'is_bool(x)', description: '', params: [{ name: 'x' }], snippet: 'is_bool(${1:x})' },
+  { name: 'is_num', kind: 'function', signature: 'is_num(x)', description: '', params: [{ name: 'x' }], snippet: 'is_num(${1:x})' },
+  { name: 'is_string', kind: 'function', signature: 'is_string(x)', description: '', params: [{ name: 'x' }], snippet: 'is_string(${1:x})' },
+  { name: 'is_list', kind: 'function', signature: 'is_list(x)', description: '', params: [{ name: 'x' }], snippet: 'is_list(${1:x})' },
+  { name: 'is_function', kind: 'function', signature: 'is_function(x)', description: '', params: [{ name: 'x' }], snippet: 'is_function(${1:x})' },
 
   // Constants
-  { name: 'PI', kind: 'constant', signature: 'PI ≈ 3.141592653589793', description: 'Kreiszahl π.' },
-  { name: 'true', kind: 'constant', signature: 'true', description: 'Boolescher Wahrheitswert „wahr“.' },
-  { name: 'false', kind: 'constant', signature: 'false', description: 'Boolescher Wahrheitswert „falsch“.' },
-  { name: 'undef', kind: 'constant', signature: 'undef', description: 'Spezialwert für nicht definierte Variablen/Parameter.' }
+  { name: 'PI', kind: 'constant', signature: 'PI ≈ 3.141592653589793', description: '' },
+  { name: 'true', kind: 'constant', signature: 'true', description: '' },
+  { name: 'false', kind: 'constant', signature: 'false', description: '' },
+  { name: 'undef', kind: 'constant', signature: 'undef', description: '' }
 ];
 
-const BUILTIN_MAP = new Map<string, OpenScadSymbol>(
-  OPENSCAD_BUILTINS.map((item) => [item.name, item])
-);
+const localizedBuiltinsCache = new Map<SupportedLocale, OpenScadSymbol[]>();
+const localizedBuiltinMapCache = new Map<SupportedLocale, Map<string, OpenScadSymbol>>();
+
+const VERSION_INTERPOLATION_PARAMS = {
+  major: WEBSCAD_VER_MAJOR,
+  minor: WEBSCAD_VER_MINOR,
+  patch: WEBSCAD_VER_PATCH,
+  num: WEBSCAD_VERSION_INFO.num
+};
+
+export function getLocalizedBuiltins(locale: SupportedLocale = getCurrentLocale()): OpenScadSymbol[] {
+  const cached = localizedBuiltinsCache.get(locale);
+  if (cached) return cached;
+
+  const docsMap = BUILTIN_DOCS_BY_LOCALE[locale] || BUILTIN_DOCS_BY_LOCALE[DEFAULT_LOCALE];
+  const fallbackMap = BUILTIN_DOCS_BY_LOCALE[DEFAULT_LOCALE];
+
+  const localized = OPENSCAD_BASE_BUILTINS.map((item) => {
+    const key = item.name as BuiltinSymbolKey;
+    const entry = docsMap[key] || fallbackMap[key];
+    const params = item.params
+      ? item.params.map((p) => {
+          const localizedParamDesc = entry?.params?.[p.name];
+          return localizedParamDesc !== undefined
+            ? { ...p, description: localizedParamDesc }
+            : p;
+        })
+      : undefined;
+
+    return {
+      ...item,
+      signature: entry?.signature ?? item.signature,
+      snippet: entry?.snippet ?? item.snippet,
+      description: entry
+        ? interpolate(entry.description, VERSION_INTERPOLATION_PARAMS)
+        : item.description,
+      ...(params ? { params } : {})
+    };
+  });
+
+  localizedBuiltinsCache.set(locale, localized);
+  return localized;
+}
+
+export function getLocalizedBuiltinMap(
+  locale: SupportedLocale = getCurrentLocale()
+): Map<string, OpenScadSymbol> {
+  const cached = localizedBuiltinMapCache.get(locale);
+  if (cached) return cached;
+
+  const map = new Map<string, OpenScadSymbol>(
+    getLocalizedBuiltins(locale).map((item) => [item.name, item])
+  );
+  localizedBuiltinMapCache.set(locale, map);
+  return map;
+}
+
+export const OPENSCAD_BUILTINS: OpenScadSymbol[] = getLocalizedBuiltins(DEFAULT_LOCALE);
 
 const RESERVED_WORDS = new Set([
   'module',
@@ -676,6 +652,7 @@ const ASSET_EXT_REGEX = /\.(stl|3mf|svg|dxf|off|amf|obj|png|dat|txt)$/i;
 interface ParsedCacheEntry {
   source: string;
   includeVariables: boolean;
+  locale: SupportedLocale;
   symbols: OpenScadSymbol[];
 }
 
@@ -908,8 +885,9 @@ function buildSnippetForCallable(name: string, kind: 'module' | 'function', para
  */
 export function extractSymbolsFromScad(
   source: string,
-  options: { includeVariables: boolean; sourceLabel: string }
+  options: { includeVariables: boolean; sourceLabel: string; locale?: SupportedLocale }
 ): OpenScadSymbol[] {
+  const loc = options.locale ?? getCurrentLocale();
   const masked = stripCommentsAndStrings(source);
   const symbols: OpenScadSymbol[] = [];
   const seen = new Set<string>();
@@ -933,14 +911,20 @@ export function extractSymbolsFromScad(
     const key = `${declKind}:${name}`;
     if (!seen.has(key)) {
       seen.add(key);
+      const kindLabel =
+        declKind === 'module'
+          ? t('completions.kindModule', undefined, loc)
+          : t('completions.kindFunction', undefined, loc);
       symbols.push({
         name,
         kind: declKind,
         signature,
-        detail: `${declKind === 'module' ? 'Modul' : 'Funktion'} (${options.sourceLabel})`,
+        detail: `${kindLabel} (${options.sourceLabel})`,
         description:
           docComment ||
-          (declKind === 'module' ? 'Benutzerdefiniertes OpenSCAD-Modul.' : 'Benutzerdefinierte OpenSCAD-Funktion.'),
+          (declKind === 'module'
+            ? t('completions.userModuleDesc', undefined, loc)
+            : t('completions.userFunctionDesc', undefined, loc)),
         params,
         snippet: buildSnippetForCallable(name, declKind, params),
         source: options.sourceLabel
@@ -995,13 +979,15 @@ export function extractSymbolsFromScad(
       if (!seen.has(key)) {
         seen.add(key);
         const isSpecial = varName.startsWith('$');
-        const builtinDoc = BUILTIN_MAP.get(varName);
+        const builtinDoc = getLocalizedBuiltinMap(loc).get(varName);
         symbols.push({
           name: varName,
           kind: isSpecial ? 'special' : 'variable',
           signature: `${varName} = ${compactVal}`,
           detail: compactVal ? `= ${compactVal}` : options.sourceLabel,
-          description: builtinDoc?.description || `Variable (${options.sourceLabel}).`,
+          description:
+            builtinDoc?.description ||
+            t('completions.variableDesc', { source: options.sourceLabel }, loc),
           source: options.sourceLabel
         });
       }
@@ -1015,23 +1001,25 @@ function getCachedFileSymbols(
   cacheKey: string,
   source: string,
   includeVariables: boolean,
-  sourceLabel: string
+  sourceLabel: string,
+  locale: SupportedLocale
 ): OpenScadSymbol[] {
   const existing = parsedFileCache.get(cacheKey);
   if (
     existing &&
     existing.source === source &&
-    existing.includeVariables === includeVariables
+    existing.includeVariables === includeVariables &&
+    existing.locale === locale
   ) {
     return existing.symbols;
   }
 
-  const parsed = extractSymbolsFromScad(source, { includeVariables, sourceLabel });
+  const parsed = extractSymbolsFromScad(source, { includeVariables, sourceLabel, locale });
   if (parsedFileCache.size >= MAX_SYMBOL_CACHE_ENTRIES) {
     const firstKey = parsedFileCache.keys().next().value;
     if (firstKey !== undefined) parsedFileCache.delete(firstKey);
   }
-  parsedFileCache.set(cacheKey, { source, includeVariables, symbols: parsed });
+  parsedFileCache.set(cacheKey, { source, includeVariables, locale, symbols: parsed });
   return parsed;
 }
 
@@ -1113,6 +1101,7 @@ export function collectWorkspaceSymbols(
   docText: string,
   ctx: OpenScadWorkspaceContext = {}
 ): OpenScadSymbol[] {
+  const loc = ctx.locale ?? getCurrentLocale();
   const activePath = ctx.activeFilePath || 'main.scad';
   const merged = new Map<string, OpenScadSymbol>();
 
@@ -1152,10 +1141,11 @@ export function collectWorkspaceSymbols(
     processedFiles++;
 
     const fileSymbols = getCachedFileSymbols(
-      `${item.path}:${item.allowVars ? '1' : '0'}`,
+      `${loc}:${item.path}:${item.allowVars ? '1' : '0'}`,
       item.source,
       item.allowVars,
-      item.label
+      item.label,
+      loc
     );
     for (const sym of fileSymbols) {
       registerSymbol(sym, false);
@@ -1179,7 +1169,8 @@ export function collectWorkspaceSymbols(
   // Local symbols in active file take highest priority over included/used ones
   const localSymbols = extractSymbolsFromScad(docText, {
     includeVariables: true,
-    sourceLabel: 'Aktuelle Datei'
+    sourceLabel: t('completions.currentFile', undefined, loc),
+    locale: loc
   });
   for (const sym of localSymbols) {
     registerSymbol(sym, true);
@@ -1318,9 +1309,10 @@ export function findPathCompletionContext(lineTextBeforeCursor: string): PathCom
 
 function lookupSymbol(
   name: string,
-  workspaceSymbols: OpenScadSymbol[]
+  workspaceSymbols: OpenScadSymbol[],
+  locale: SupportedLocale
 ): OpenScadSymbol | undefined {
-  return workspaceSymbols.find((s) => s.name === name) || BUILTIN_MAP.get(name);
+  return workspaceSymbols.find((s) => s.name === name) || getLocalizedBuiltinMap(locale).get(name);
 }
 
 function mapKindToCompletionType(kind: OpenScadSymbolKind): string {
@@ -1344,6 +1336,7 @@ function collectPathOptions(
   pathCtx: PathCompletionContext,
   ctx: OpenScadWorkspaceContext
 ): Completion[] {
+  const loc = ctx.locale ?? getCurrentLocale();
   const activeNorm = normalizeScadPath(ctx.activeFilePath || '');
   const activeDir = getDirName(activeNorm);
   const projectFiles = ctx.projectFiles || {};
@@ -1369,7 +1362,7 @@ function collectPathOptions(
         options.push({
           label: rel,
           type: 'text',
-          detail: 'Projektdatei',
+          detail: t('completions.projectFile', undefined, loc),
           boost: 20
         });
       }
@@ -1383,7 +1376,7 @@ function collectPathOptions(
         options.push({
           label: norm,
           type: 'namespace',
-          detail: 'Bibliothek'
+          detail: t('completions.library', undefined, loc)
         });
       }
     }
@@ -1397,7 +1390,7 @@ function collectPathOptions(
         options.push({
           label: rel,
           type: 'text',
-          detail: 'Projekt-Asset',
+          detail: t('completions.projectAsset', undefined, loc),
           boost: 20
         });
       }
@@ -1464,6 +1457,7 @@ export function buildOpenScadCompletions(
   const from = wordMatch ? pos - wordMatch[0].length : pos;
   const token = wordMatch ? wordMatch[0] : '';
 
+  const loc = ctx.locale ?? getCurrentLocale();
   const workspaceSymbols = collectWorkspaceSymbols(docText, ctx);
   const callCtx = !inCommentOrString ? findEnclosingCall(docText, pos) : null;
 
@@ -1478,16 +1472,18 @@ export function buildOpenScadCompletions(
 
   // 3. Context-aware named parameters inside a module/function call
   if (callCtx && callCtx.isTypingParamName) {
-    const calleeSym = lookupSymbol(callCtx.calleeName, workspaceSymbols);
+    const calleeSym = lookupSymbol(callCtx.calleeName, workspaceSymbols, loc);
     if (calleeSym?.params?.length) {
       for (const param of calleeSym.params) {
         if (callCtx.usedParamNames.has(param.name)) continue;
-        const paramDetail = param.defaultValue ? `= ${param.defaultValue}` : 'Parameter';
+        const paramDetail = param.defaultValue
+          ? `= ${param.defaultValue}`
+          : t('completions.parameterLabel', undefined, loc);
         options.push({
           label: param.name,
           type: 'property',
           detail: paramDetail,
-          info: param.description || `Parameter von ${calleeSym.name}`,
+          info: param.description || t('completions.parameterOf', { name: calleeSym.name }, loc),
           apply: `${param.name} = `,
           boost: 50
         });
@@ -1502,7 +1498,7 @@ export function buildOpenScadCompletions(
   for (const sym of workspaceSymbols) {
     options.push(symbolToCompletion(sym, hasFollowingOpenParen, true));
   }
-  for (const sym of OPENSCAD_BUILTINS) {
+  for (const sym of getLocalizedBuiltins(loc)) {
     if (workspaceNames.has(sym.name)) continue;
     options.push(symbolToCompletion(sym, hasFollowingOpenParen, false));
   }
@@ -1528,8 +1524,9 @@ export function getSignatureHint(
   const callCtx = findEnclosingCall(docText, pos);
   if (!callCtx) return null;
 
+  const loc = ctx.locale ?? getCurrentLocale();
   const workspaceSymbols = collectWorkspaceSymbols(docText, ctx);
-  const sym = lookupSymbol(callCtx.calleeName, workspaceSymbols);
+  const sym = lookupSymbol(callCtx.calleeName, workspaceSymbols, loc);
   if (!sym) return null;
 
   const params = sym.params || [];
@@ -1582,8 +1579,9 @@ export function getHoverDoc(
   const word = docText.slice(from, to);
   if (!word) return null;
 
+  const loc = ctx.locale ?? getCurrentLocale();
   const workspaceSymbols = collectWorkspaceSymbols(docText, ctx);
-  const symbol = lookupSymbol(word, workspaceSymbols);
+  const symbol = lookupSymbol(word, workspaceSymbols, loc);
   if (!symbol) return null;
 
   return { from, to, symbol };

@@ -17,11 +17,16 @@ import {
   GitBranch,
   CheckCircle2,
   ArrowDown,
-  Link2
+  Link2,
+  Settings
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { useI18n } from '../i18n/useI18n';
 import { ProjectMeta } from '../services/libraryStorage';
 import { RenderMode } from '../services/openscad';
+import { DriveAuthState } from '../services/googleDrive';
+import { GitHubAuthState } from '../services/githubClient';
 
 interface HeaderProps {
   activeProjectMeta: ProjectMeta | null;
@@ -35,6 +40,8 @@ interface HeaderProps {
   gitHasWriteAccess?: boolean;
   otherUnsyncedGitHubCount?: number;
   onOpenGitHubSync?: () => void;
+  driveAuth?: DriveAuthState;
+  githubAuth?: GitHubAuthState;
   isRendering: boolean;
   isWasmReady: boolean;
   lastRenderMode?: RenderMode;
@@ -42,6 +49,8 @@ interface HeaderProps {
   onRender: () => void;
   onOpenProjectsHub: () => void;
   onOpenLibraries: () => void;
+  onOpenDriveSettings: () => void;
+  onOpenGitHubSettings: () => void;
   onExportProjectZip: () => void;
   onExportSTL: () => void;
   onExport3MF: () => void;
@@ -67,6 +76,8 @@ export const Header: React.FC<HeaderProps> = ({
   gitHasWriteAccess = true,
   otherUnsyncedGitHubCount = 0,
   onOpenGitHubSync,
+  driveAuth,
+  githubAuth,
   isRendering,
   isWasmReady,
   lastRenderMode,
@@ -74,6 +85,8 @@ export const Header: React.FC<HeaderProps> = ({
   onRender,
   onOpenProjectsHub,
   onOpenLibraries,
+  onOpenDriveSettings,
+  onOpenGitHubSettings,
   onExportProjectZip,
   onExportSTL,
   onExport3MF,
@@ -86,7 +99,21 @@ export const Header: React.FC<HeaderProps> = ({
   hasWarnings,
   durationMs
 }) => {
+  const { t } = useI18n();
   const [showExportMenu, setShowExportMenu] = React.useState(false);
+  const [showSettingsMenu, setShowSettingsMenu] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!showExportMenu && !showSettingsMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowExportMenu(false);
+        setShowSettingsMenu(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showExportMenu, showSettingsMenu]);
 
   const canShareStlFiles = React.useMemo(() => {
     try {
@@ -122,31 +149,34 @@ export const Header: React.FC<HeaderProps> = ({
   const ghIsConflict = syncStatus === 'conflict' || ghMeta?.remoteState === 'diverged';
   const ghIsError = syncStatus === 'error';
 
-  let gitStatusLabel = 'Synchron';
+  let gitStatusLabel = t('header.gitSynced');
   let gitStatusColor = 'text-emerald-300';
   if (isSyncing) {
-    gitStatusLabel = 'GitHub…';
+    gitStatusLabel = t('header.gitSyncing');
     gitStatusColor = 'text-amber-300';
   } else if (ghIsConflict) {
-    gitStatusLabel = 'Konflikt!';
+    gitStatusLabel = t('header.gitConflict');
     gitStatusColor = 'text-red-400';
   } else if (ghIsError) {
-    gitStatusLabel = 'Sync-Fehler';
+    gitStatusLabel = t('header.gitError');
     gitStatusColor = 'text-red-400';
   } else if (ghTotalDirty > 0 && !gitHasWriteAccess) {
-    gitStatusLabel = `Nur Lesen (${ghTotalDirty})`;
+    gitStatusLabel = t('header.gitReadOnly', { count: ghTotalDirty });
     gitStatusColor = 'text-amber-300';
   } else if (ghUncommitted > 0 && ghUnpushed > 0) {
-    gitStatusLabel = `${ghUncommitted} geändert, ↑${ghUnpushed}`;
+    gitStatusLabel = t('header.gitModifiedAndUnpushed', {
+      modified: ghUncommitted,
+      unpushed: ghUnpushed
+    });
     gitStatusColor = 'text-amber-300';
   } else if (ghUncommitted > 0) {
-    gitStatusLabel = `${ghUncommitted} geändert`;
+    gitStatusLabel = t('header.gitModified', { count: ghUncommitted });
     gitStatusColor = 'text-amber-300';
   } else if (ghUnpushed > 0) {
-    gitStatusLabel = `↑${ghUnpushed} Push offen`;
+    gitStatusLabel = t('header.gitUnpushed', { count: ghUnpushed });
     gitStatusColor = 'text-orange-300';
   } else if (ghRemoteBehind) {
-    gitStatusLabel = `↓${ghRemoteBehindBy} Pull`;
+    gitStatusLabel = t('header.gitBehind', { count: ghRemoteBehindBy });
     gitStatusColor = 'text-cyan-300';
   }
 
@@ -157,7 +187,7 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           onClick={onToggleSidebar}
-          title={isSidebarOpen ? 'Projekt-Explorer ausblenden' : 'Projekt-Explorer öffnen'}
+          title={isSidebarOpen ? t('header.hideExplorer') : t('header.showExplorer')}
           className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 shrink-0 border ${
             isSidebarOpen
               ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
@@ -175,7 +205,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenProjectsHub}
-            title="Projekt wechseln oder verwalten"
+            title={t('header.switchProjectTitle')}
             className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-slate-800/80 text-left min-w-0 max-w-full transition-colors group"
           >
             {isSharedSession ? (
@@ -206,18 +236,18 @@ export const Header: React.FC<HeaderProps> = ({
             />
             <span className="text-[10px] text-slate-400 font-mono truncate">
               {isRendering
-                ? 'Berechnen...'
+                ? t('header.calculating')
                 : durationMs !== undefined
                 ? `${durationMs}ms (${lastRenderMode === 'preview' ? 'F5' : 'F6'})`
                 : isWasmReady
-                ? 'WASM Bereit'
-                : 'Laden...'}
+                ? t('header.wasmReady')
+                : t('header.loading')}
             </span>
             {isSharedSession && (
               <>
                 <span className="text-slate-600 text-[10px]">•</span>
                 <span className="text-[10px] font-mono truncate text-cyan-300">
-                  Geteilt (Vorschau)
+                  {t('header.sharedPreview')}
                 </span>
               </>
             )}
@@ -234,14 +264,14 @@ export const Header: React.FC<HeaderProps> = ({
                   }`}
                 >
                   {syncStatus === 'syncing'
-                    ? 'Sync...'
+                    ? t('header.driveSyncing')
                     : syncStatus === 'dirty'
-                    ? 'Ungespeichert'
+                    ? t('header.driveDirty')
                     : syncStatus === 'conflict'
-                    ? 'Konflikt!'
+                    ? t('header.driveConflict')
                     : syncStatus === 'error'
-                    ? 'Sync-Fehler'
-                    : 'Drive Sync'}
+                    ? t('header.driveError')
+                    : t('header.driveSynced')}
                 </span>
               </>
             )}
@@ -264,9 +294,12 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenGitHubSync}
-            title={`GitHub (${ghMeta?.owner}/${ghMeta?.repo} @ ${ghBranch}) — ${gitStatusLabel}${
-              !gitHasWriteAccess ? ' • Nur Lesen (Browser/Drive/Fork verfügbar)' : ''
-            }`}
+            title={`${t('header.gitButtonTitle', {
+              owner: ghMeta?.owner || '',
+              repo: ghMeta?.repo || '',
+              branch: ghBranch,
+              status: gitStatusLabel
+            })}${!gitHasWriteAccess ? t('header.gitReadOnlySuffix') : ''}`}
             className={`h-9 px-2 rounded-xl transition-all active:scale-95 relative flex items-center justify-center gap-1 border text-xs font-mono ${
               ghIsConflict || ghIsError
                 ? 'bg-red-500/20 text-red-300 border-red-500/40'
@@ -309,10 +342,10 @@ export const Header: React.FC<HeaderProps> = ({
             disabled={isSyncing}
             title={
               syncStatus === 'conflict'
-                ? 'Sync-Konflikte lösen'
+                ? t('header.driveResolveConflictsTitle')
                 : syncStatus === 'error'
-                ? activeProjectMeta?.lastSyncError || 'Synchronisation erneut versuchen'
-                : 'Mit Google Drive synchronisieren'
+                ? activeProjectMeta?.lastSyncError || t('header.driveRetrySyncTitle')
+                : t('header.driveSyncNowTitle')
             }
             className={`w-9 h-9 rounded-xl transition-all active:scale-95 relative flex items-center justify-center border ${
               syncStatus === 'conflict' || syncStatus === 'error'
@@ -339,33 +372,23 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={onOpenProjectsHub}
           title={
             otherUnsyncedGitHubCount > 0
-              ? `Projekt-Hub (${otherUnsyncedGitHubCount} weitere GitHub-Projekte noch nicht gepusht)`
-              : 'Projekt-Hub (Projekte anlegen, exportieren & verschieben)'
+              ? t('header.projectsHubUnsyncedTitle', { count: otherUnsyncedGitHubCount })
+              : t('header.projectsHubTitle')
           }
           className="w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95 transition-all relative flex items-center justify-center gap-1.5 text-xs font-medium"
         >
           <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="hidden md:inline">Projekte</span>
+          <span className="hidden md:inline">{t('header.projects')}</span>
           {otherUnsyncedGitHubCount > 0 && (
             <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
           )}
-        </button>
-
-        {/* Dynamic Libraries Manager */}
-        <button
-          type="button"
-          onClick={onOpenLibraries}
-          title="Bibliotheken & Schriftarten verwalten"
-          className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all flex items-center justify-center"
-        >
-          <BookOpen className="w-4 h-4" />
         </button>
 
         {/* Console / Log Drawer */}
         <button
           type="button"
           onClick={toggleConsole}
-          title="Konsole & Logs"
+          title={t('header.consoleTitle')}
           className={`w-9 h-9 rounded-xl transition-all active:scale-95 relative flex items-center justify-center ${
             hasErrors
               ? 'bg-red-500/20 text-red-400 border border-red-500/40'
@@ -385,8 +408,11 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="relative">
           <button
             type="button"
-            onClick={() => setShowExportMenu((prev) => !prev)}
-            title="Exportieren & Teilen (STL: F7)"
+            onClick={() => {
+              setShowSettingsMenu(false);
+              setShowExportMenu((prev) => !prev);
+            }}
+            title={t('header.exportTitle')}
             className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all flex items-center justify-center"
           >
             <Download className="w-4 h-4" />
@@ -409,9 +435,9 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <span className="flex items-center gap-2">
                     <Archive className="w-3.5 h-3.5" />
-                    <span>Gesamtes Projekt (.zip)</span>
+                    <span>{t('header.exportZip')}</span>
                   </span>
-                  <span className="text-[10px] text-amber-400/80 font-mono">Archiv</span>
+                  <span className="text-[10px] text-amber-400/80 font-mono">{t('header.exportZipBadge')}</span>
                 </button>
                 <div className="h-[1px] bg-slate-800 my-1" />
                 <button
@@ -422,7 +448,7 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
                 >
-                  <span>STL Datei (.stl)</span>
+                  <span>{t('header.exportStl')}</span>
                   <span className="text-[10px] text-amber-400 font-mono">F7 • STL</span>
                 </button>
                 <button
@@ -433,8 +459,8 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
                 >
-                  <span>3MF Datei (.3mf)</span>
-                  <span className="text-[10px] text-cyan-400 font-mono">Modern</span>
+                  <span>{t('header.export3mf')}</span>
+                  <span className="text-[10px] text-cyan-400 font-mono">{t('header.export3mfBadge')}</span>
                 </button>
                 <button
                   type="button"
@@ -444,8 +470,8 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
                 >
-                  <span>Aktive Datei (.scad)</span>
-                  <span className="text-[10px] text-slate-400 font-mono">Code</span>
+                  <span>{t('header.exportScad')}</span>
+                  <span className="text-[10px] text-slate-400 font-mono">{t('header.exportScadBadge')}</span>
                 </button>
                 {(onOpenShareLink || canShareStlFiles) && (
                   <div className="h-[1px] bg-slate-800 my-1" />
@@ -460,7 +486,7 @@ export const Header: React.FC<HeaderProps> = ({
                     className="w-full text-left px-3 py-2 hover:bg-slate-800 text-emerald-300 flex items-center gap-2 font-medium"
                   >
                     <Link2 className="w-3.5 h-3.5" />
-                    <span>Projekt-Link teilen…</span>
+                    <span>{t('header.shareProjectLink')}</span>
                   </button>
                 )}
                 {canShareStlFiles && (
@@ -473,9 +499,113 @@ export const Header: React.FC<HeaderProps> = ({
                     className="w-full text-left px-3 py-2 hover:bg-slate-800 text-cyan-300 flex items-center gap-2"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span>STL teilen / Slicer</span>
+                    <span>{t('header.shareStl')}</span>
                   </button>
                 )}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Settings & Connections Gear Menu */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setShowExportMenu(false);
+              setShowSettingsMenu((prev) => !prev);
+            }}
+            title={t('header.settingsTitle')}
+            aria-label={t('common.settings')}
+            aria-expanded={showSettingsMenu}
+            className={`w-9 h-9 rounded-xl active:scale-95 transition-all flex items-center justify-center ${
+              showSettingsMenu
+                ? 'bg-slate-700 text-amber-300 border border-slate-600'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          {showSettingsMenu && (
+            <>
+              <div
+                onClick={() => setShowSettingsMenu(false)}
+                className="fixed inset-0 z-40"
+              />
+              <div className="absolute right-0 mt-2 w-60 sm:w-64 max-h-[calc(var(--app-height,100dvh)-4.5rem)] overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-50 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsMenu(false);
+                    onOpenDriveSettings();
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
+                >
+                  <span className="flex items-center gap-2 shrink-0">
+                    <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>{t('common.googleDrive')}</span>
+                  </span>
+                  {driveAuth?.isSignedIn ? (
+                    <span className="flex items-center gap-1.5 min-w-0 justify-end text-[10px] text-cyan-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                      <span className="truncate">
+                        {driveAuth.user?.email || t('header.settingsConnected')}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-slate-500 shrink-0">
+                      {t('header.settingsNotConnected')}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsMenu(false);
+                    onOpenGitHubSettings();
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
+                >
+                  <span className="flex items-center gap-2 shrink-0">
+                    <GitHubIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>{t('common.github')}</span>
+                  </span>
+                  {githubAuth?.isSignedIn ? (
+                    <span className="flex items-center gap-1.5 min-w-0 justify-end text-[10px] text-emerald-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                      <span className="truncate">
+                        {githubAuth.user?.login
+                          ? `@${githubAuth.user.login}`
+                          : t('header.settingsConnected')}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-slate-500 shrink-0">
+                      {t('header.settingsNotConnected')}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsMenu(false);
+                    onOpenLibraries();
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center gap-2"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <span className="truncate">{t('header.settingsLibraries')}</span>
+                </button>
+
+                <div className="h-[1px] bg-slate-800 my-1.5" />
+
+                <LanguageSwitcher
+                  variant="inline"
+                  onSelect={() => setShowSettingsMenu(false)}
+                />
               </div>
             </>
           )}
@@ -486,7 +616,7 @@ export const Header: React.FC<HeaderProps> = ({
           type="button"
           onClick={onPreview}
           disabled={isRendering || !isWasmReady}
-          title="Vorschau (F5) – mit #, % & $preview=true"
+          title={t('header.previewTitle')}
           className={`flex items-center gap-1.5 h-9 px-2 sm:px-2.5 rounded-xl font-medium text-xs transition-all active:scale-95 border ${
             isRendering || !isWasmReady
               ? 'bg-slate-800 text-slate-500 border-transparent cursor-not-allowed'
@@ -496,7 +626,7 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <Eye className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">Vorschau</span>
+          <span className="hidden sm:inline">{t('header.preview')}</span>
         </button>
 
         {/* Full Render (F6) Button */}
@@ -504,7 +634,7 @@ export const Header: React.FC<HeaderProps> = ({
           type="button"
           onClick={onRender}
           disabled={isRendering || !isWasmReady}
-          title="Voll rendern (F6) – $preview=false, exportfertig"
+          title={t('header.renderTitle')}
           className={`flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
             isRendering || !isWasmReady
               ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -512,7 +642,7 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-          <span className="hidden sm:inline">Render</span>
+          <span className="hidden sm:inline">{t('header.render')}</span>
         </button>
       </div>
     </header>

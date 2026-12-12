@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { Grid, Maximize2, Box, Layers, Film, SplitSquareVertical, SplitSquareHorizontal } from 'lucide-react';
 import { parseOffMesh } from '../services/offParser';
+import { useI18n } from '../i18n/useI18n';
 
 export interface Viewport3DHandle {
   capturePngBlob: () => Promise<Blob | null>;
@@ -60,6 +61,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     },
     ref
   ) => {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -536,7 +538,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       {isRendering && !isAnimating && (
         <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-full border border-amber-500/30 text-amber-400 text-xs shadow-lg animate-pulse z-10">
           <div className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
-          <span>WASM Rendering...</span>
+          <span>{t('viewport.rendering')}</span>
         </div>
       )}
 
@@ -544,7 +546,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       <div className="absolute top-3 right-3 flex flex-col gap-1.5 z-10">
         <button
           onClick={handleResetCamera}
-          title="Zentrieren"
+          title={t('viewport.centerTitle')}
           className="w-9 h-9 rounded-xl bg-slate-900/80 backdrop-blur-md border border-slate-700/60 flex items-center justify-center text-slate-200 active:scale-95 transition-transform shadow-md"
         >
           <Maximize2 className="w-4 h-4" />
@@ -552,7 +554,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         <button
           onClick={toggleGrid}
-          title="Raster umschalten"
+          title={t('viewport.gridTitle')}
           className={`w-9 h-9 rounded-xl backdrop-blur-md border flex items-center justify-center transition-all active:scale-95 shadow-md ${
             showGrid
               ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
@@ -564,7 +566,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         <button
           onClick={() => setWireframe((prev) => !prev)}
-          title="Drahtgitter umschalten"
+          title={t('viewport.wireframeTitle')}
           className={`w-9 h-9 rounded-xl backdrop-blur-md border flex items-center justify-center transition-all active:scale-95 shadow-md ${
             wireframe
               ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
@@ -576,7 +578,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         <button
           onClick={() => setShowEdges((prev) => !prev)}
-          title="Kanten anzeigen"
+          title={t('viewport.edgesTitle')}
           className={`w-9 h-9 rounded-xl backdrop-blur-md border flex items-center justify-center transition-all active:scale-95 shadow-md ${
             showEdges
               ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
@@ -593,25 +595,25 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           onClick={() => setPresetView('iso')}
           className="px-2 py-1 rounded-lg hover:bg-slate-800 text-slate-300 active:bg-amber-500/20 active:text-amber-300 transition-colors"
         >
-          ISO
+          {t('viewport.presetIso')}
         </button>
         <button
           onClick={() => setPresetView('top')}
           className="px-2 py-1 rounded-lg hover:bg-slate-800 text-slate-300 active:bg-amber-500/20 active:text-amber-300 transition-colors"
         >
-          OBEN
+          {t('viewport.presetTop')}
         </button>
         <button
           onClick={() => setPresetView('front')}
           className="px-2 py-1 rounded-lg hover:bg-slate-800 text-slate-300 active:bg-amber-500/20 active:text-amber-300 transition-colors"
         >
-          VORN
+          {t('viewport.presetFront')}
         </button>
         <button
           onClick={() => setPresetView('right')}
           className="px-2 py-1 rounded-lg hover:bg-slate-800 text-slate-300 active:bg-amber-500/20 active:text-amber-300 transition-colors"
         >
-          SEITE
+          {t('viewport.presetRight')}
         </button>
       </div>
 
@@ -624,13 +626,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               onClick={onToggleSplitOrientation}
               title={
                 splitOrientation === 'side-by-side'
-                  ? 'Übereinander anordnen (aktuell: Nebeneinander)'
-                  : 'Nebeneinander anordnen (aktuell: Übereinander)'
+                  ? t('viewport.splitToStackedTitle')
+                  : t('viewport.splitToSideBySideTitle')
               }
               aria-label={
                 splitOrientation === 'side-by-side'
-                  ? 'Geteilte Ansicht auf Übereinander wechseln'
-                  : 'Geteilte Ansicht auf Nebeneinander wechseln'
+                  ? t('viewport.splitToStackedAria')
+                  : t('viewport.splitToSideBySideAria')
               }
               className="w-8 h-8 rounded-xl backdrop-blur-md border bg-slate-900/80 hover:bg-slate-800/90 border-slate-800 text-slate-300 hover:text-amber-300 flex items-center justify-center shadow-lg transition-all active:scale-95"
             >
@@ -646,7 +648,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               type="button"
               onClick={onToggleAnimation}
               aria-pressed={Boolean(isAnimationOpen)}
-              title="Animation ($t) ein-/ausblenden"
+              title={t('viewport.animationToggleTitle')}
               className={`h-8 px-2.5 rounded-xl backdrop-blur-md border flex items-center gap-1.5 text-[11px] font-mono shadow-lg transition-all active:scale-95 ${
                 isAnimationOpen
                   ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'

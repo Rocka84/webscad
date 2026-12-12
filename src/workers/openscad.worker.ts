@@ -8,6 +8,12 @@ import { extractCsgDebugScad } from '../services/csgModifiers';
 import { BUILTIN_FONT_FILES, isFontFile, sanitizeFontPath } from '../services/fontUtils';
 import { RemoteUrlResolver, RemoteUrlSummary } from '../services/remoteUrlResolver';
 import { prependRuntimeSpecialVars } from '../services/runtimeVars';
+import type { SupportedLocale } from '../i18n/locale';
+import {
+  formatWorkerMessage,
+  getWorkerLocale,
+  setWorkerLocale
+} from '../i18n/workerTranslations';
 
 export type RenderMode = 'preview' | 'render';
 
@@ -57,6 +63,11 @@ interface ExtractParamsRequest {
 interface SetFontsRequest {
   type: 'set-fonts';
   fonts?: Record<string, Uint8Array>;
+}
+
+interface SetLocaleRequest {
+  type: 'set-locale';
+  locale: SupportedLocale;
 }
 
 interface ClearUrlCacheRequest {
@@ -121,11 +132,15 @@ const remoteUrlResolver = new RemoteUrlResolver();
 
 function formatRemoteUrlLogLines(loadedUrls: RemoteUrlSummary[]): string {
   if (loadedUrls.length === 0) return '';
+  const locale = getWorkerLocale();
   return (
     loadedUrls
       .map((u) => {
         const kbText = `${Math.max(0.1, u.bytes / 1024).toFixed(1)} KB`;
-        const prefix = u.fromCache ? 'URL (Cache)' : 'URL geladen';
+        const prefix = formatWorkerMessage(
+          locale,
+          u.fromCache ? 'urlCachePrefix' : 'urlLoadedPrefix'
+        );
         const via = u.fetchUrl !== u.url ? ` → ${u.fetchUrl}` : '';
         return `${prefix}: ${u.url}${via} (${kbText})`;
       })
@@ -376,10 +391,17 @@ async function compileSnippetToStl(
 }
 
 self.onmessage = async (
-  e: MessageEvent<CompileRequest | ExtractParamsRequest | SetFontsRequest | ClearUrlCacheRequest>
+  e: MessageEvent<
+    CompileRequest | ExtractParamsRequest | SetFontsRequest | SetLocaleRequest | ClearUrlCacheRequest
+  >
 ) => {
   const data = e.data;
   if (!data) return;
+
+  if (data.type === 'set-locale') {
+    setWorkerLocale(data.locale);
+    return;
+  }
 
   if (data.type === 'clear-url-cache') {
     remoteUrlResolver.clearCache();
@@ -437,7 +459,8 @@ self.onmessage = async (
 
       if (exitCode !== 0) {
         throw new Error(
-          capturedStderr || `OpenSCAD parameter extraction failed with exit code ${exitCode}`
+          capturedStderr ||
+            formatWorkerMessage(getWorkerLocale(), 'paramExtractionFailed', { exitCode })
         );
       }
 
@@ -545,7 +568,8 @@ self.onmessage = async (
           offText = fs.readFile(outOffPath, { encoding: 'utf8' });
         } else {
           mainPreviewErr =
-            capturedStderr || `OpenSCAD preview failed with exit code ${exitCode}`;
+            capturedStderr ||
+            formatWorkerMessage(getWorkerLocale(), 'previewFailed', { exitCode });
         }
 
         // If syntax/parse error occurred (not just an empty top-level object from `%`), abort immediately
@@ -655,7 +679,10 @@ self.onmessage = async (
 
       const exitCode = instance.callMain(args);
       if (exitCode !== 0) {
-        throw new Error(capturedStderr || `OpenSCAD compilation failed with exit code ${exitCode}`);
+        throw new Error(
+          capturedStderr ||
+            formatWorkerMessage(getWorkerLocale(), 'compileFailed', { exitCode })
+        );
       }
 
       const outputData: Uint8Array = fs.readFile(outPath);
@@ -699,7 +726,10 @@ self.onmessage = async (
 
     const exitCode = instance.callMain(args);
     if (exitCode !== 0) {
-      throw new Error(capturedStderr || `OpenSCAD compilation failed with exit code ${exitCode}`);
+      throw new Error(
+        capturedStderr ||
+          formatWorkerMessage(getWorkerLocale(), 'compileFailed', { exitCode })
+      );
     }
 
     const offText: string = fs.readFile(outOffPath, { encoding: 'utf8' });

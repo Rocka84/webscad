@@ -30,6 +30,8 @@ import {
 } from '../services/githubSync';
 import { parseGitHubRepoUrl } from '../services/gitUtils';
 import { ProjectListItem } from '../services/projectRepository';
+import { t as translate } from '../i18n';
+import { useI18n } from '../i18n/useI18n';
 
 interface GitHubRepoModalProps {
   isOpen: boolean;
@@ -73,6 +75,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
   onImportRepo,
   onLinkProject
 }) => {
+  const { t } = useI18n();
   const [tab, setTab] = useState<SourceTab>('own');
 
   // Own repositories
@@ -125,7 +128,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
       const list = await githubClient.listUserRepos();
       setUserRepos(list);
     } catch (err: unknown) {
-      setReposError(err instanceof Error ? err.message : 'Repositories konnten nicht geladen werden.');
+      setReposError(err instanceof Error ? err.message : translate('ghRepo.loadReposError'));
     } finally {
       setIsLoadingRepos(false);
     }
@@ -142,7 +145,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
     setSubPathInput('');
     setProjectNameInput(mode === 'link' && sourceProject ? sourceProject.name : '');
     setNewRepoName(
-      sourceProject ? normalizeGitHubRepoNameInput(sourceProject.name) || 'webscad-projekt' : ''
+      sourceProject ? normalizeGitHubRepoNameInput(sourceProject.name) || translate('ghRepo.defaultSlug') : ''
     );
     setNewRepoDesc('');
     setNewRepoPrivate(true);
@@ -204,7 +207,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
         setLinkPreview(prev);
       } catch (err: unknown) {
         setLinkPreview(null);
-        setErrorMsg(err instanceof Error ? err.message : 'Vorschau konnte nicht geladen werden.');
+        setErrorMsg(err instanceof Error ? err.message : translate('ghRepo.loadPreviewError'));
       } finally {
         setIsLoadingPreview(false);
       }
@@ -238,7 +241,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
     e.preventDefault();
     const parsed = parseGitHubRepoUrl(urlInput);
     if (!parsed) {
-      setErrorMsg('Bitte eine gültige GitHub-URL oder „owner/repo“ eingeben.');
+      setErrorMsg(t('ghRepo.invalidUrlError'));
       return;
     }
     setIsResolvingUrl(true);
@@ -253,7 +256,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
       await selectRepoAndLoadBranches(repoInfo, parsed.branch, parsed.subPath ?? '');
     } catch (err: unknown) {
       setSelectedRepo(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Repository konnte nicht geladen werden.');
+      setErrorMsg(err instanceof Error ? err.message : t('ghRepo.loadRepoError'));
     } finally {
       setIsResolvingUrl(false);
     }
@@ -267,17 +270,17 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
     if (mode === 'link' && tab === 'create') {
       if (!sourceProject) return;
       if (!githubAuth.isSignedIn) {
-        setErrorMsg('Zum Erstellen eines GitHub-Repositories bitte zuerst ein Token hinterlegen.');
+        setErrorMsg(t('ghRepo.tokenRequiredCreate'));
         return;
       }
       const cleanRepoName = newRepoName.trim();
       if (!cleanRepoName) {
-        setErrorMsg('Bitte einen Repository-Namen eingeben.');
+        setErrorMsg(t('ghRepo.enterRepoName'));
         return;
       }
 
       setIsSubmitting(true);
-      setProgressInfo({ done: 0, total: 1, currentFile: 'Erstelle Repository…' });
+      setProgressInfo({ done: 0, total: 1, currentFile: t('ghRepo.creatingRepo') });
       try {
         const created = await githubClient.createRepo({
           name: cleanRepoName,
@@ -297,7 +300,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
         });
         onClose();
       } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : 'Repository konnte nicht erstellt werden.');
+        setErrorMsg(err instanceof Error ? err.message : t('ghRepo.createRepoError'));
       } finally {
         setIsSubmitting(false);
       }
@@ -305,7 +308,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
     }
 
     if (!selectedRepo) {
-      setErrorMsg('Bitte zuerst ein Repository auswählen oder per URL laden.');
+      setErrorMsg(t('ghRepo.selectRepoFirst'));
       return;
     }
 
@@ -337,7 +340,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
       }
       onClose();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Vorgang fehlgeschlagen.');
+      setErrorMsg(err instanceof Error ? err.message : t('ghRepo.actionFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -355,13 +358,13 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
             <div className="min-w-0">
               <div className="text-sm font-bold text-slate-100 truncate">
                 {mode === 'link'
-                  ? `„${sourceProject?.name || 'Projekt'}“ mit GitHub verknüpfen`
-                  : 'GitHub-Repository importieren'}
+                  ? t('ghRepo.linkTitle', { name: sourceProject?.name || t('common.projectFallback') })
+                  : t('ghRepo.importTitle')}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
                 {mode === 'link'
-                  ? 'Verknüpft lokal ohne automatisches Pushen'
-                  : 'Lädt ein GitHub-Repo als WebSCAD-Projekt in den Browser'}
+                  ? t('ghRepo.linkSubtitle')
+                  : t('ghRepo.importSubtitle')}
               </div>
             </div>
           </div>
@@ -373,12 +376,12 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                 onClose();
                 onOpenGitHubSettings();
               }}
-              title="GitHub-Einstellungen"
+              title={t('ghSettings.title')}
               className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5"
             >
               <Settings className="w-3.5 h-3.5 text-emerald-400" />
               <span className="hidden sm:inline">
-                {githubAuth.isSignedIn ? `@${githubAuth.user?.login}` : 'Token'}
+                {githubAuth.isSignedIn ? `@${githubAuth.user?.login}` : t('hub.tokenButton')}
               </span>
             </button>
             <button
@@ -407,7 +410,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
             }`}
           >
             <GitHubIcon className="w-3.5 h-3.5" />
-            <span>Eigene Repos</span>
+            <span>{t('ghRepo.tabOwn')}</span>
           </button>
 
           <button
@@ -423,7 +426,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>URL / owner/repo</span>
+            <span>{t('ghRepo.tabUrl')}</span>
           </button>
 
           {mode === 'link' && (
@@ -440,7 +443,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
               }`}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Neues Repo</span>
+              <span>{t('ghRepo.tabCreate')}</span>
             </button>
           )}
         </div>
@@ -453,9 +456,8 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
               {!githubAuth.isSignedIn ? (
                 <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="text-slate-300 text-[11px] leading-relaxed">
-                    Für deine eigenen oder privaten Repositories bitte ein GitHub-Token
-                    hinterlegen. Öffentliche Repos kannst du direkt im Tab{' '}
-                    <strong>„URL / owner/repo“</strong> laden.
+                    {t('ghRepo.ownReposNeedTokenBefore')}{' '}
+                    <strong>„{t('ghRepo.tabUrl')}“</strong> {t('ghRepo.ownReposNeedTokenAfter')}
                   </div>
                   <button
                     type="button"
@@ -465,7 +467,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                     }}
                     className="h-9 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold shrink-0"
                   >
-                    Token einrichten
+                    {t('ghRepo.setupToken')}
                   </button>
                 </div>
               ) : (
@@ -477,7 +479,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                         type="text"
                         value={repoSearch}
                         onChange={(e) => setRepoSearch(e.target.value)}
-                        placeholder="Repository filtern..."
+                        placeholder={t('ghRepo.filterPlaceholder')}
                         className="w-full h-9 bg-slate-950/70 border border-slate-800 focus:border-emerald-400 rounded-xl pl-8 pr-3 text-xs text-slate-100 focus:outline-none"
                       />
                     </div>
@@ -485,7 +487,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                       type="button"
                       onClick={() => void loadUserRepos()}
                       disabled={isLoadingRepos}
-                      title="Liste aktualisieren"
+                      title={t('ghRepo.refreshListTitle')}
                       className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRepos ? 'animate-spin' : ''}`} />
@@ -502,11 +504,11 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                     {isLoadingRepos ? (
                       <div className="py-6 text-center text-slate-400 flex items-center justify-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Lade Repositories…</span>
+                        <span>{t('ghRepo.loadingRepos')}</span>
                       </div>
                     ) : filteredRepos.length === 0 ? (
                       <div className="py-6 text-center text-slate-500">
-                        Keine passenden Repositories gefunden.
+                        {t('ghRepo.noReposFound')}
                       </div>
                     ) : (
                       filteredRepos.map((repo) => {
@@ -554,7 +556,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
           {tab === 'url' && (
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
               <label className="block font-semibold text-slate-200">
-                Repository-URL oder <code className="text-cyan-300">owner/repo</code>
+                {t('ghRepo.urlLabel')} <code className="text-cyan-300">owner/repo</code>
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -567,7 +569,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                       void handleResolveUrl(e);
                     }
                   }}
-                  placeholder="z. B. https://github.com/user/projekt oder owner/repo"
+                  placeholder={t('ghRepo.urlPlaceholder')}
                   className="flex-1 min-w-0 h-9 bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 font-mono text-[11px] text-slate-100 focus:outline-none"
                 />
                 <button
@@ -581,12 +583,13 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                   ) : (
                     <Search className="w-3.5 h-3.5" />
                   )}
-                  <span>Prüfen</span>
+                  <span>{t('ghRepo.checkButton')}</span>
                 </button>
               </div>
               <div className="text-[11px] text-slate-400">
-                Unterstützt GitHub-URLs inkl. Branch- und Unterordner-Links (
-                <code className="text-slate-300">/tree/main/cad</code>).
+                {t('ghRepo.urlHintBefore')}
+                <code className="text-slate-300">/tree/main/cad</code>
+                {t('ghRepo.urlHintAfter')}
               </div>
             </div>
           )}
@@ -596,7 +599,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
               {!githubAuth.isSignedIn ? (
                 <div className="flex items-center justify-between gap-2 text-amber-200">
-                  <span>Zum Anlegen eines neuen Repositories bitte zuerst ein Token hinterlegen.</span>
+                  <span>{t('ghRepo.createNeedToken')}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -605,7 +608,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                     }}
                     className="h-8 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold shrink-0"
                   >
-                    Token einrichten
+                    {t('ghRepo.setupToken')}
                   </button>
                 </div>
               ) : (
@@ -613,18 +616,18 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">
-                        Repository-Name
+                        {t('ghRepo.repoNameLabel')}
                       </label>
                       <input
                         type="text"
                         value={newRepoName}
                         onChange={(e) => setNewRepoName(e.target.value)}
-                        placeholder="mein-openscad-projekt"
+                        placeholder={t('ghRepo.repoNamePlaceholder')}
                         className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-emerald-400 rounded-xl px-3 font-mono text-xs text-slate-100 focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">Sichtbarkeit</label>
+                      <label className="block text-[11px] text-slate-400 mb-1">{t('ghRepo.visibilityLabel')}</label>
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
@@ -636,7 +639,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                           }`}
                         >
                           <Lock className="w-3.5 h-3.5" />
-                          <span>Privat</span>
+                          <span>{t('ghRepo.private')}</span>
                         </button>
                         <button
                           type="button"
@@ -648,7 +651,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                           }`}
                         >
                           <Globe className="w-3.5 h-3.5" />
-                          <span>Öffentlich</span>
+                          <span>{t('ghRepo.public')}</span>
                         </button>
                       </div>
                     </div>
@@ -657,18 +660,18 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">
-                        Beschreibung (optional)
+                        {t('ghRepo.descriptionLabel')}
                       </label>
                       <input
                         type="text"
                         value={newRepoDesc}
                         onChange={(e) => setNewRepoDesc(e.target.value)}
-                        placeholder="OpenSCAD 3D-Modell"
+                        placeholder={t('ghRepo.descriptionPlaceholder')}
                         className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-emerald-400 rounded-xl px-3 text-xs text-slate-100 focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">Standard-Branch</label>
+                      <label className="block text-[11px] text-slate-400 mb-1">{t('ghRepo.defaultBranchLabel')}</label>
                       <input
                         type="text"
                         value={newRepoBranch}
@@ -694,7 +697,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                       {selectedRepo.fullName}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300 shrink-0">
-                      {selectedRepo.isPrivate ? 'Privat' : 'Öffentlich'}
+                      {selectedRepo.isPrivate ? t('ghRepo.private') : t('ghRepo.public')}
                     </span>
                   </div>
                 </div>
@@ -705,12 +708,12 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1 flex items-center gap-1">
                       <GitBranch className="w-3 h-3" />
-                      <span>Branch</span>
+                      <span>{t('ghRepo.branchLabel')}</span>
                     </label>
                     {isLoadingBranches ? (
                       <div className="h-9 px-3 rounded-xl bg-slate-900 border border-slate-700 flex items-center gap-1.5 text-slate-400">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Lade…</span>
+                        <span>{t('common.loading')}</span>
                       </div>
                     ) : branches.length > 0 ? (
                       <select
@@ -738,26 +741,26 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
-                    Unterordner im Repo (optional)
+                    {t('ghRepo.subPathLabel')}
                   </label>
                   <input
                     type="text"
                     value={subPathInput}
                     onChange={(e) => setSubPathInput(e.target.value)}
-                    placeholder="z. B. cad/"
+                    placeholder={t('ghRepo.subPathPlaceholder')}
                     className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-emerald-400 rounded-xl px-3 font-mono text-xs text-slate-100 focus:outline-none"
                   />
                 </div>
 
                 <div className={tab === 'create' ? 'sm:col-span-2' : ''}>
                   <label className="block text-[11px] text-slate-400 mb-1">
-                    Lokaler Projektname
+                    {t('ghRepo.localProjectNameLabel')}
                   </label>
                   <input
                     type="text"
                     value={projectNameInput}
                     onChange={(e) => setProjectNameInput(e.target.value)}
-                    placeholder={selectedRepo?.name || sourceProject?.name || 'Projektname'}
+                    placeholder={selectedRepo?.name || sourceProject?.name || t('common.projectFallback')}
                     className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-emerald-400 rounded-xl px-3 text-xs text-slate-100 focus:outline-none"
                   />
                 </div>
@@ -771,11 +774,11 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
               {tab !== 'create' && selectedRepo && (
                 <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-200">Abgleich-Vorschau</span>
+                    <span className="font-semibold text-slate-200">{t('ghRepo.previewTitle')}</span>
                     {isLoadingPreview && (
                       <span className="text-[11px] text-cyan-300 flex items-center gap-1">
                         <Loader2 className="w-3 h-3 animate-spin" />
-                        <span>Vergleiche…</span>
+                        <span>{t('ghRepo.comparing')}</span>
                       </span>
                     )}
                   </div>
@@ -784,9 +787,8 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                     <>
                       {linkPreview.isEmptyRepo ? (
                         <div className="text-[11px] text-amber-200">
-                          Das Ziel-Repository ist noch leer. Alle{' '}
-                          <strong>{linkPreview.localOnlyPaths.length}</strong> lokalen Dateien
-                          werden als neue Änderungen markiert.
+                          {t('ghRepo.emptyRepoBefore')}{' '}
+                          <strong>{linkPreview.localOnlyPaths.length}</strong> {t('ghRepo.emptyRepoAfter')}
                         </div>
                       ) : (
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
@@ -794,25 +796,25 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                             <div className="font-mono font-bold text-sm">
                               {linkPreview.identicalPaths.length}
                             </div>
-                            <div className="text-slate-400">Identisch</div>
+                            <div className="text-slate-400">{t('ghRepo.statIdentical')}</div>
                           </div>
                           <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-200">
                             <div className="font-mono font-bold text-sm">
                               {linkPreview.modifiedPaths.length}
                             </div>
-                            <div className="text-slate-400">Geändert</div>
+                            <div className="text-slate-400">{t('ghRepo.statModified')}</div>
                           </div>
                           <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-200">
                             <div className="font-mono font-bold text-sm">
                               {linkPreview.localOnlyPaths.length}
                             </div>
-                            <div className="text-slate-400">Nur lokal</div>
+                            <div className="text-slate-400">{t('ghRepo.statLocalOnly')}</div>
                           </div>
                           <div className="p-2 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-200">
                             <div className="font-mono font-bold text-sm">
                               {linkPreview.remoteOnlyPaths.length}
                             </div>
-                            <div className="text-slate-400">Nur im Repo</div>
+                            <div className="text-slate-400">{t('ghRepo.statRemoteOnly')}</div>
                           </div>
                         </div>
                       )}
@@ -826,8 +828,9 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                             className="mt-0.5 rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-0"
                           />
                           <span>
-                            Die {linkPreview.remoteOnlyPaths.length} nur im Repo vorhandenen
-                            Dateien zusätzlich in dieses Projekt herunterladen
+                            {t('ghRepo.includeRemoteOnly', {
+                              count: linkPreview.remoteOnlyPaths.length
+                            })}
                           </span>
                         </label>
                       )}
@@ -846,11 +849,10 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
                   />
                   <div>
                     <div className="font-semibold">
-                      Als neue GitHub-Kopie anlegen (Google-Drive-Projekt beibehalten)
+                      {t('ghRepo.keepDriveCopyTitle')}
                     </div>
                     <div className="text-slate-400 mt-0.5">
-                      Deaktivieren, um dieses Projekt lokal von Google Drive auf GitHub
-                      umzustellen (der Google-Drive-Ordner wird dabei nicht gelöscht).
+                      {t('ghRepo.keepDriveCopyDesc')}
                     </div>
                   </div>
                 </label>
@@ -859,8 +861,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
               <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-start gap-2 text-[11px] text-slate-300">
                 <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                 <span>
-                  Beim Verknüpfen wird noch nichts automatisch zu GitHub gepusht. Du entscheidest
-                  danach selbst, wann du Änderungen committest und pushst.
+                  {t('ghRepo.noAutoPushInfo')}
                 </span>
               </div>
             </div>
@@ -872,8 +873,8 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
               <div className="flex items-center justify-between text-emerald-200">
                 <span className="truncate">
                   {progressInfo.currentFile
-                    ? `Lade: ${progressInfo.currentFile}`
-                    : 'Synchronisiere Dateien…'}
+                    ? t('ghRepo.progressLoadingFile', { file: progressInfo.currentFile })
+                    : t('ghRepo.progressSyncing')}
                 </span>
                 {progressInfo.total > 0 && (
                   <span className="font-mono shrink-0">
@@ -910,7 +911,7 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
               disabled={isSubmitting}
               className="h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium disabled:opacity-40"
             >
-              Abbrechen
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
@@ -931,12 +932,12 @@ export const GitHubRepoModal: React.FC<GitHubRepoModalProps> = ({
               )}
               <span>
                 {isSubmitting
-                  ? 'Bitte warten…'
+                  ? t('common.pleaseWait')
                   : mode === 'link'
                   ? tab === 'create'
-                    ? 'Repo anlegen & verknüpfen'
-                    : 'Jetzt verknüpfen'
-                  : 'Repo importieren'}
+                    ? t('ghRepo.submitCreateAndLink')
+                    : t('ghRepo.submitLinkNow')
+                  : t('ghRepo.submitImport')}
               </span>
             </button>
           </div>

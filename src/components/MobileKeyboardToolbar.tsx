@@ -1,5 +1,6 @@
 import React from 'react';
 import { Undo, Redo, ArrowRight, Sparkles, Search } from 'lucide-react';
+import { useI18n } from '../i18n/useI18n';
 
 interface MobileKeyboardToolbarProps {
   onInsert: (snippet: string) => void;
@@ -18,6 +19,7 @@ export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
   onTriggerAutocomplete,
   onOpenSearch
 }) => {
+  const { t } = useI18n();
   const quickKeys = [
     { label: '{ }', insert: '{\n  \n}' },
     { label: '( )', insert: '()' },
@@ -72,14 +74,14 @@ export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
         className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded font-mono text-xs flex items-center gap-1 shrink-0 active:bg-slate-600"
       >
         <ArrowRight className="w-3 h-3" />
-        <span>Tab</span>
+        <span>{t('keyboard.tab')}</span>
       </button>
 
       {/* Autocomplete trigger */}
       {onTriggerAutocomplete && (
         <button
           type="button"
-          title="Vorschläge / Autovervollständigung anzeigen"
+          title={t('keyboard.autocompleteTitle')}
           onPointerDown={(e) => {
             e.preventDefault();
             onTriggerAutocomplete();
@@ -87,7 +89,7 @@ export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
           className="px-2.5 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/35 rounded text-xs flex items-center gap-1 shrink-0 active:bg-cyan-500/30"
         >
           <Sparkles className="w-3 h-3" />
-          <span>Vorschläge</span>
+          <span>{t('keyboard.autocomplete')}</span>
         </button>
       )}
 
@@ -95,12 +97,12 @@ export const MobileKeyboardToolbar: React.FC<MobileKeyboardToolbarProps> = ({
       {onOpenSearch && (
         <button
           type="button"
-          title="Suchen und Ersetzen öffnen (Ctrl+F)"
+          title={t('keyboard.searchTitle')}
           onClick={onOpenSearch}
           className="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 rounded text-xs flex items-center gap-1 shrink-0 active:bg-amber-500/30"
         >
           <Search className="w-3 h-3" />
-          <span>Suchen</span>
+          <span>{t('keyboard.search')}</span>
         </button>
       )}
 

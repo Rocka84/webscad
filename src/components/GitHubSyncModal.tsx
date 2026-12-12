@@ -39,6 +39,8 @@ import {
   isBinaryProjectFile
 } from '../services/projectUtils';
 import { GitHubDivergedError } from '../services/githubSync';
+import { formatDateShort } from '../i18n';
+import { useI18n } from '../i18n/useI18n';
 
 interface GitHubSyncModalProps {
   isOpen: boolean;
@@ -71,16 +73,6 @@ interface GitHubSyncModalProps {
   onForkRepo: (onProgress?: (stageText: string) => void) => Promise<void>;
 }
 
-function formatTimeShort(ts?: number): string {
-  if (!ts) return '';
-  return new Date(ts).toLocaleString('de-DE', {
-    day: '2-digit',
-    month: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   return `${(bytes / 1024).toFixed(1)} KB`;
@@ -108,6 +100,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
   onMoveToDrive,
   onForkRepo
 }) => {
+  const { t, tPlural, locale } = useI18n();
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [expandedDiffPath, setExpandedDiffPath] = useState<string | null>(null);
   const [commitMessage, setCommitMessage] = useState('');
@@ -175,13 +168,20 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
 
     const oldText = headContent !== undefined ? fileContentToString(headContent) : '';
     const newText = workingContent !== undefined ? fileContentToString(workingContent) : '';
-    const unified = computeUnifiedTextDiff(oldText, newText, 3);
+    const unified = computeUnifiedTextDiff(oldText, newText, 3, {
+      moreAddedHidden: (count) => t('diff.moreAddedHidden', { count }),
+      moreRemovedHidden: (count) => t('diff.moreRemovedHidden', { count }),
+      unchangedBefore: (count) => t('diff.unchangedBefore', { count }),
+      moreRemoved: (count) => t('diff.moreRemoved', { count }),
+      moreAdded: (count) => t('diff.moreAdded', { count }),
+      moreDiffHidden: (count) => t('diff.moreDiffHidden', { count })
+    });
     return {
       isBinary: false as const,
       hasRawDifference: oldText !== newText,
       ...unified
     };
-  }, [expandedDiffPath, gitState, changes, projectFiles]);
+  }, [expandedDiffPath, gitState, changes, projectFiles, t]);
 
   if (!isOpen || !projectMeta || projectMeta.storageType !== 'github' || !projectMeta.github) {
     return null;
@@ -233,7 +233,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
       ) {
         setPushForbidden(true);
       }
-      setErrorMsg(err instanceof Error ? err.message : 'GitHub-Aktion fehlgeschlagen.');
+      setErrorMsg(err instanceof Error ? err.message : t('ghSync.actionFailed'));
     } finally {
       setLocalAction(null);
       setProgressInfo(null);
@@ -260,8 +260,8 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
 
   const defaultCommitMsg =
     selectedList.length === 1
-      ? `Update ${selectedList[0].split('/').pop()}`
-      : `Update ${selectedList.length || changes.length} Dateien`;
+      ? t('ghSync.defaultCommitSingle', { file: selectedList[0].split('/').pop() || '' })
+      : t('ghSync.defaultCommitMultiple', { count: selectedList.length || changes.length });
 
   return (
     <div className="fixed inset-x-0 top-[var(--app-offset-top,0px)] h-[var(--app-height,100dvh)] z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-sm">
@@ -288,11 +288,13 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                 )}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                Projekt: {projectMeta.name}
+                {t('ghSync.projectLabel', { name: projectMeta.name })}
                 {gh.upstreamOwner && gh.upstreamRepo
-                  ? ` • Fork von ${gh.upstreamOwner}/${gh.upstreamRepo}`
+                  ? t('ghSync.forkOf', { owner: gh.upstreamOwner, repo: gh.upstreamRepo })
                   : ''}
-                {gh.lastPushedAt ? ` • Zuletzt gepusht: ${formatTimeShort(gh.lastPushedAt)}` : ''}
+                {gh.lastPushedAt
+                  ? t('ghSync.lastPushed', { time: formatDateShort(gh.lastPushedAt, locale) })
+                  : ''}
               </div>
             </div>
           </div>
@@ -302,7 +304,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
               href={repoWebUrl}
               target="_blank"
               rel="noreferrer"
-              title="Auf GitHub öffnen"
+              title={t('ghSync.openOnGitHubTitle')}
               className="w-8 h-8 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg flex items-center justify-center"
             >
               <ExternalLink className="w-4 h-4" />
@@ -346,18 +348,18 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
 
                 <div className="font-semibold text-slate-100">
                   {isFullyClean
-                    ? 'Sauber & synchron mit GitHub'
+                    ? t('ghSync.statusClean')
                     : isDiverged
-                    ? 'Branch weicht von GitHub ab (Pull / Abgleich nötig)'
+                    ? t('ghSync.statusDiverged')
                     : isWorkingClean && isRemoteBehind
-                    ? `Auf GitHub liegen ${remoteBehindBy} neue Commit(s) vor`
-                    : 'Lokale Änderungen noch nicht vollständig gepusht'}
+                    ? t('ghSync.statusBehind', { count: remoteBehindBy })
+                    : t('ghSync.statusDirty')}
                 </div>
               </div>
 
               {gh.lastCheckedAt && (
                 <span className="text-[10px] font-mono text-slate-400">
-                  Geprüft: {formatTimeShort(gh.lastCheckedAt)}
+                  {t('ghSync.checkedAt', { time: formatDateShort(gh.lastCheckedAt, locale) })}
                 </span>
               )}
             </div>
@@ -366,34 +368,36 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {uncommittedCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-500/40 font-medium">
-                  {uncommittedCount} uncommittete{' '}
-                  {uncommittedCount === 1 ? 'Änderung' : 'Änderungen'} (nur im Browser)
+                  {tPlural(uncommittedCount, 'ghSync.pillUncommittedOne', 'ghSync.pillUncommittedOther', {
+                    count: uncommittedCount
+                  })}
                 </span>
               )}
               {unpushedCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-500/40 font-medium">
-                  ↑{unpushedCount} lokale{unpushedCount === 1 ? 'r Commit' : ' Commits'} nicht
-                  gepusht
+                  {tPlural(unpushedCount, 'ghSync.pillUnpushedOne', 'ghSync.pillUnpushedOther', {
+                    count: unpushedCount
+                  })}
                 </span>
               )}
               {(isRemoteBehind || isDiverged) && (
                 <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 font-medium">
-                  ↓{Math.max(1, remoteBehindBy)} neue(r) Commit(s) auf GitHub
+                  {t('ghSync.pillBehind', { count: Math.max(1, remoteBehindBy) })}
                 </span>
               )}
               {gh.remoteState === 'empty' && isWorkingClean && (
                 <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-medium">
-                  Leeres Repository
+                  {t('ghSync.pillEmptyRepo')}
                 </span>
               )}
               {isFullyClean && gh.remoteState !== 'empty' && (
                 <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 font-medium">
-                  Alle Dateien committed &amp; gepusht
+                  {t('ghSync.pillAllSynced')}
                 </span>
               )}
               {!hasWriteAccess && (
                 <span className="px-2 py-0.5 rounded-full bg-slate-800 text-amber-200 border border-amber-500/35 font-medium">
-                  Nur Lesen (kein Schreibzugriff)
+                  {t('ghSync.pillReadOnly')}
                 </span>
               )}
             </div>
@@ -409,7 +413,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${localAction === 'status' ? 'animate-spin' : ''}`}
                 />
-                <span>Status prüfen</span>
+                <span>{t('ghSync.checkStatus')}</span>
               </button>
 
               <button
@@ -427,7 +431,10 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                 }`}
               >
                 <ArrowDown className="w-3.5 h-3.5" />
-                <span>Pull{isRemoteBehind ? ` (${remoteBehindBy})` : ''}</span>
+                <span>
+                  {t('ghSync.pull')}
+                  {isRemoteBehind ? ` (${remoteBehindBy})` : ''}
+                </span>
               </button>
 
               <button
@@ -440,7 +447,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                 className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Settings className="w-3.5 h-3.5" />
-                <span>Token</span>
+                <span>{t('hub.tokenButton')}</span>
               </button>
 
               <button
@@ -448,9 +455,20 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                 disabled={busyNow}
                 onClick={() => {
                   const warnSuffix = !isWorkingClean
-                    ? `\n\nAchtung: Es gibt noch ${uncommittedCount} uncommittete Änderung(en) und ${unpushedCount} nicht gepushte(n) Commit(s). Alle lokalen Dateien bleiben als Browser-Projekt erhalten, aber die Git-History wird entfernt.`
-                    : '\n\nAlle Dateien bleiben als normales Browser-Projekt erhalten. Das GitHub-Repo bleibt unverändert.';
-                  if (confirm(`Verknüpfung mit ${gh.owner}/${gh.repo} wirklich trennen?${warnSuffix}`)) {
+                    ? t('ghSync.unlinkWarnDirty', {
+                        uncommitted: uncommittedCount,
+                        unpushed: unpushedCount
+                      })
+                    : t('ghSync.unlinkWarnClean');
+                  if (
+                    confirm(
+                      t('ghSync.unlinkConfirm', {
+                        owner: gh.owner,
+                        repo: gh.repo,
+                        suffix: warnSuffix
+                      })
+                    )
+                  ) {
                     void runAction('unlink', async () => {
                       await onUnlink();
                       onClose();
@@ -460,7 +478,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                 className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-300 hover:text-red-300 font-medium flex items-center gap-1.5 ml-auto disabled:opacity-50"
               >
                 <Unlink className="w-3.5 h-3.5" />
-                <span>Trennen</span>
+                <span>{t('ghSync.unlink')}</span>
               </button>
             </div>
           </div>
@@ -472,14 +490,14 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <div className="font-semibold text-amber-200">
-                    Kein Schreibzugriff auf {gh.owner}/{gh.repo}
+                    {t('ghSync.noWriteAccessTitle', { owner: gh.owner, repo: gh.repo })}
                   </div>
                   <p className="text-[11px] text-amber-100/85 leading-relaxed">
                     {!githubAuth.isSignedIn
-                      ? 'Du bist nicht mit einem GitHub-Token angemeldet. Du kannst Änderungen lokal sichern oder einen Fork in deinem Account anlegen:'
+                      ? t('ghSync.noWriteNoAuth')
                       : isOwnRepo
-                      ? 'Dein Token besitzt für dieses Repository keine Schreibrechte („Contents: Read and write“). Du kannst das Projekt verschieben oder das Token anpassen:'
-                      : 'Dieses Repository gehört dir nicht oder ist schreibgeschützt. Übertrage deine Änderungen in einen eigenen Speicherort oder erstelle einen Fork:'}
+                      ? t('ghSync.noWriteOwnToken')
+                      : t('ghSync.noWriteOtherRepo')}
                   </p>
                 </div>
               </div>
@@ -495,7 +513,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                   className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/35 font-semibold flex items-center gap-1.5 disabled:opacity-40"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
-                  <span>→ Browser-Speicher</span>
+                  <span>{t('ghSync.moveToBrowser')}</span>
                 </button>
 
                 <button
@@ -508,7 +526,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                   className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 font-semibold flex items-center gap-1.5 disabled:opacity-40"
                 >
                   <Cloud className="w-3.5 h-3.5" />
-                  <span>→ Google Drive</span>
+                  <span>{t('ghSync.moveToDrive')}</span>
                 </button>
 
                 {!isOwnRepo ? (
@@ -528,7 +546,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                       ) : (
                         <GitFork className="w-3.5 h-3.5" />
                       )}
-                      <span>Fork im eigenen Account</span>
+                      <span>{t('ghSync.forkInOwnAccount')}</span>
                     </button>
                   ) : (
                     <button
@@ -541,7 +559,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                       className="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center gap-1.5 disabled:opacity-40"
                     >
                       <GitFork className="w-3.5 h-3.5" />
-                      <span>Token für Fork einrichten</span>
+                      <span>{t('ghSync.setupTokenForFork')}</span>
                     </button>
                   )
                 ) : (
@@ -555,7 +573,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                     className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 disabled:opacity-40"
                   >
                     <Key className="w-3.5 h-3.5" />
-                    <span>Token-Rechte prüfen</span>
+                    <span>{t('ghSync.checkTokenPermissions')}</span>
                   </button>
                 )}
               </div>
@@ -571,8 +589,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
             !hasWriteAccess && (
               <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 flex items-center justify-between gap-2">
                 <span>
-                  Dieses Repository ist schreibgeschützt (Nur Lesen). Lokale Änderungen kannst du
-                  später in den Browser, zu Google Drive oder in einen eigenen Fork übernehmen.
+                  {t('ghSync.readOnlyNotice')}
                 </span>
                 {!githubAuth.isSignedIn && (
                   <button
@@ -583,7 +600,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                     }}
                     className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold shrink-0"
                   >
-                    Token einrichten
+                    {t('ghRepo.setupToken')}
                   </button>
                 )}
               </div>
@@ -595,7 +612,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-slate-200">
-                  Lokale Änderungen ({uncommittedCount})
+                  {t('ghSync.localChangesTitle', { count: uncommittedCount })}
                 </span>
                 {changes.length > 0 && (
                   <button
@@ -603,7 +620,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                     onClick={handleToggleAll}
                     className="text-[11px] text-cyan-300 hover:text-cyan-200"
                   >
-                    {selectedList.length === changes.length ? 'Keine wählen' : 'Alle wählen'}
+                    {selectedList.length === changes.length ? t('ghSync.selectNone') : t('ghSync.selectAll')}
                   </button>
                 )}
               </div>
@@ -615,7 +632,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                   onClick={() => {
                     if (
                       confirm(
-                        `${selectedList.length} ausgewählte Datei-Änderung(en) wirklich auf den letzten Commit zurücksetzen?`
+                        t('ghSync.discardSelectedConfirm', { count: selectedList.length })
                       )
                     ) {
                       void runAction('discard', () => onDiscardPaths(selectedList));
@@ -624,14 +641,14 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                   className="text-[11px] text-red-300 hover:text-red-200 flex items-center gap-1 disabled:opacity-40"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>Auswahl verwerfen</span>
+                  <span>{t('ghSync.discardSelected')}</span>
                 </button>
               )}
             </div>
 
             {changes.length === 0 ? (
               <div className="py-3 text-center text-slate-500 text-[11px]">
-                Arbeitsverzeichnis ist sauber (keine uncommitteten Änderungen).
+                {t('ghSync.cleanWorkingTree')}
               </div>
             ) : (
               <>
@@ -675,7 +692,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                             <button
                               type="button"
                               onClick={() => setExpandedDiffPath(isDiffOpen ? null : c.path)}
-                              title="Unterschiede anzeigen"
+                              title={t('ghSync.showDiffTitle')}
                               className={`h-7 px-2 rounded-lg text-[10px] font-medium flex items-center gap-1 ${
                                 isDiffOpen
                                   ? 'bg-cyan-500/20 text-cyan-300'
@@ -683,7 +700,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                               }`}
                             >
                               <GitCompare className="w-3 h-3" />
-                              <span>Diff</span>
+                              <span>{t('ghSync.diff')}</span>
                               {isDiffOpen ? (
                                 <ChevronDown className="w-3 h-3" />
                               ) : (
@@ -695,11 +712,11 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                               type="button"
                               disabled={busyNow}
                               onClick={() => {
-                                if (confirm(`Änderungen an „${c.path}“ verwerfen?`)) {
+                                if (confirm(t('ghSync.discardFileConfirm', { path: c.path }))) {
                                   void runAction('discard', () => onDiscardPaths([c.path]));
                                 }
                               }}
-                              title="Änderung an dieser Datei verwerfen"
+                              title={t('ghSync.discardFileTitle')}
                               className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-300 flex items-center justify-center disabled:opacity-40"
                             >
                               <RotateCcw className="w-3 h-3" />
@@ -711,15 +728,22 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                           <div className="border-t border-slate-800 bg-slate-950 p-2 font-mono text-[10.5px] max-h-48 overflow-auto">
                             {diffPreview.isBinary ? (
                               <div className="text-slate-400 px-1 py-1">
-                                Binärdatei ({diffPreview.status}):{' '}
+                                {t('ghSync.binaryFileStatus', {
+                                  status:
+                                    diffPreview.status === 'added'
+                                      ? t('ghSync.statusAdded')
+                                      : diffPreview.status === 'deleted'
+                                      ? t('ghSync.statusDeleted')
+                                      : t('ghSync.statusModified')
+                                })}{' '}
                                 {formatBytes(diffPreview.oldBytes)} →{' '}
                                 {formatBytes(diffPreview.newBytes)}
                               </div>
                             ) : diffPreview.lines.length === 0 ? (
                               <div className="text-slate-500 px-1 py-1">
                                 {diffPreview.hasRawDifference
-                                  ? 'Nur Zeilenenden (CRLF/LF), UTF-8-BOM oder ein abschließender Zeilenumbruch unterscheiden sich.'
-                                  : 'Keine zeilenweisen Textunterschiede.'}
+                                  ? t('ghSync.whitespaceOnlyDiff')
+                                  : t('ghSync.noTextDiff')}
                               </div>
                             ) : (
                               <div className="space-y-0.5">
@@ -763,7 +787,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                     type="text"
                     value={commitMessage}
                     onChange={(e) => setCommitMessage(e.target.value)}
-                    placeholder={`Commit-Nachricht (z. B. ${defaultCommitMsg})`}
+                    placeholder={t('ghSync.commitMessagePlaceholder', { example: defaultCommitMsg })}
                     className="w-full h-9 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl px-3 text-xs text-slate-100 focus:outline-none"
                   />
 
@@ -785,7 +809,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                       ) : (
                         <GitCommitHorizontal className="w-3.5 h-3.5" />
                       )}
-                      <span>Lokal committen ({selectedList.length})</span>
+                      <span>{t('ghSync.commitLocal', { count: selectedList.length })}</span>
                     </button>
 
                     <button
@@ -793,7 +817,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                       disabled={busyNow || selectedList.length === 0 || !hasWriteAccess}
                       title={
                         !hasWriteAccess
-                          ? 'Kein Schreibzugriff — bitte Fork anlegen oder Projekt verschieben'
+                          ? t('ghSync.noWriteAccessTitleHint')
                           : undefined
                       }
                       onClick={() => {
@@ -812,7 +836,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                       ) : (
                         <ArrowUp className="w-3.5 h-3.5" />
                       )}
-                      <span>Commit &amp; Push</span>
+                      <span>{t('ghSync.commitAndPush')}</span>
                     </button>
                   </div>
                 </div>
@@ -826,24 +850,20 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-orange-200 flex items-center gap-1.5">
                   <ArrowUp className="w-3.5 h-3.5 text-orange-400" />
-                  <span>Noch nicht gepushte Commits ({unpushedCommits.length})</span>
+                  <span>{t('ghSync.unpushedCommitsTitle', { count: unpushedCommits.length })}</span>
                 </span>
                 <button
                   type="button"
                   disabled={busyNow}
                   onClick={() => {
-                    if (
-                      confirm(
-                        'Letzten lokalen Commit zurücknehmen? Deine Dateiänderungen bleiben im Arbeitsverzeichnis erhalten.'
-                      )
-                    ) {
+                    if (confirm(t('ghSync.undoLastCommitConfirm'))) {
                       void runAction('undo', onUndoLastCommit);
                     }
                   }}
                   className="text-[11px] text-slate-300 hover:text-amber-300 flex items-center gap-1 disabled:opacity-40"
                 >
                   <Undo2 className="w-3 h-3" />
-                  <span>Letzten Commit zurücknehmen</span>
+                  <span>{t('ghSync.undoLastCommit')}</span>
                 </button>
               </div>
 
@@ -858,12 +878,13 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                         {idx + 1}. {c.message}
                       </div>
                       <div className="text-[10px] font-mono text-slate-400">
-                        {c.changes.length} {c.changes.length === 1 ? 'Datei' : 'Dateien'} •{' '}
-                        {formatTimeShort(c.createdAt)}
+                        {c.changes.length}{' '}
+                        {tPlural(c.changes.length, 'common.fileOne', 'common.fileOther')} •{' '}
+                        {formatDateShort(c.createdAt, locale)}
                       </div>
                     </div>
                     <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 font-mono text-[10px] shrink-0">
-                      Lokal
+                      {t('ghSync.localBadge')}
                     </span>
                   </div>
                 ))}
@@ -875,7 +896,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                   disabled={busyNow || !hasWriteAccess}
                   title={
                     !hasWriteAccess
-                      ? 'Kein Schreibzugriff — bitte Fork anlegen oder Projekt verschieben'
+                      ? t('ghSync.noWriteAccessTitleHint')
                       : undefined
                   }
                   onClick={() =>
@@ -893,8 +914,12 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                     <ArrowUp className="w-3.5 h-3.5" />
                   )}
                   <span>
-                    {unpushedCommits.length}{' '}
-                    {unpushedCommits.length === 1 ? 'Commit' : 'Commits'} zu GitHub pushen
+                    {tPlural(
+                      unpushedCommits.length,
+                      'ghSync.pushCommitsOne',
+                      'ghSync.pushCommitsOther',
+                      { count: unpushedCommits.length }
+                    )}
                   </span>
                 </button>
               </div>
@@ -907,8 +932,8 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
               <div className="flex items-center justify-between text-cyan-200">
                 <span className="truncate">
                   {progressInfo.currentFile
-                    ? `Übertrage: ${progressInfo.currentFile}`
-                    : 'Synchronisiere mit GitHub…'}
+                    ? t('ghSync.progressTransferring', { file: progressInfo.currentFile })
+                    : t('ghSync.progressSyncing')}
                 </span>
                 {progressInfo.total > 0 && (
                   <span className="font-mono shrink-0">
@@ -951,7 +976,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
                   className="h-8 px-3 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold inline-flex items-center gap-1.5"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
-                  <span>Jetzt Pull &amp; Zusammenführen</span>
+                  <span>{t('ghSync.pullAndMergeNow')}</span>
                 </button>
               )}
             </div>
@@ -966,7 +991,7 @@ export const GitHubSyncModal: React.FC<GitHubSyncModalProps> = ({
             disabled={busyNow}
             className="h-9 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium disabled:opacity-40"
           >
-            Schließen
+            {t('common.close')}
           </button>
         </div>
       </div>
