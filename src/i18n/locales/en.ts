@@ -4,6 +4,13 @@ export const en = {
   'language.title': 'Language / Sprache',
   'language.ariaLabel': 'Select interface language',
 
+  // Theme switcher
+  'theme.title': 'Themes',
+  'theme.ariaLabel': 'Select interface theme',
+  'theme.amberCyan.name': 'Amber & Cyan',
+  'theme.cobaltLime.name': 'Cobalt & Lime',
+  'theme.cyanTitanium.name': 'Cyan & Titanium',
+
   // Common actions & nouns
   'common.close': 'Close',
   'common.cancel': 'Cancel',

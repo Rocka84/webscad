@@ -40,7 +40,7 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.6);
+  background: color-mix(in oklab, var(--color-slate-900) 60%, transparent);
 }
 
 ::-webkit-scrollbar-thumb {
@@ -58,7 +58,7 @@ body div.cm-tooltip {
 }
 
 body .cm-tooltip.cm-tooltip {
-  background-color: rgba(15, 23, 42, 0.88);
+  background-color: color-mix(in oklab, var(--color-slate-900) 88%, transparent);
   backdrop-filter: blur(8px);
   color: #cbd5e1;
   border: 1px solid rgba(71, 85, 105, 0.48);
@@ -107,12 +107,12 @@ body .cm-tooltip-autocomplete.cm-scad-autocomplete > ul > li {
 }
 
 body .cm-tooltip-autocomplete.cm-scad-autocomplete > ul > li[aria-selected] {
-  background: rgba(245, 158, 11, 0.14);
-  color: #fde68a;
+  background: color-mix(in oklab, var(--color-amber-500) 14%, transparent);
+  color: var(--color-amber-200);
 }
 
 body .cm-tooltip.cm-scad-autocomplete .cm-completionMatchedText {
-  color: #f59e0b;
+  color: var(--color-amber-500);
   font-weight: 600;
   text-decoration: none;
 }
@@ -165,7 +165,7 @@ body .cm-tooltip.cm-scad-autocomplete .cm-completionDetail {
 }
 
 body .cm-tooltip.cm-completionInfo {
-  background-color: rgba(11, 18, 32, 0.9);
+  background-color: color-mix(in oklab, var(--color-slate-950) 90%, transparent);
   border-left: 1px solid rgba(71, 85, 105, 0.4);
   color: #94a3b8;
   font-size: 11px;
@@ -200,9 +200,9 @@ body .cm-tooltip.cm-completionInfo {
 }
 
 .cm-scad-param-active {
-  color: #fde68a;
+  color: var(--color-amber-200);
   font-weight: 600;
-  background-color: rgba(245, 158, 11, 0.12);
+  background-color: color-mix(in oklab, var(--color-amber-500) 12%, transparent);
   padding: 0 0.2rem;
   border-radius: 0.2rem;
 }
@@ -240,18 +240,57 @@ body .cm-tooltip.cm-completionInfo {
 
 /* CodeMirror 6 Search & Selection Match Highlights */
 body .cm-editor .cm-searchMatch {
-  background-color: rgba(245, 158, 11, 0.22);
-  outline: 1px solid rgba(245, 158, 11, 0.45);
+  background-color: color-mix(in oklab, var(--color-amber-500) 22%, transparent);
+  outline: 1px solid color-mix(in oklab, var(--color-amber-500) 45%, transparent);
   border-radius: 2px;
 }
 
 body .cm-editor .cm-searchMatch.cm-searchMatch-selected {
-  background-color: rgba(245, 158, 11, 0.42);
-  outline: 1.5px solid #fbbf24;
+  background-color: color-mix(in oklab, var(--color-amber-500) 42%, transparent);
+  outline: 1.5px solid var(--color-amber-400);
   border-radius: 2px;
 }
 
 body .cm-editor .cm-selectionMatch {
-  background-color: rgba(56, 189, 248, 0.16);
+  background-color: color-mix(in oklab, var(--color-cyan-400) 16%, transparent);
   border-radius: 2px;
+}
+
+/* Optional WebSCAD UI Themes */
+html[data-theme="cobalt-lime"] {
+  --color-amber-100: #f7fee7;
+  --color-amber-200: #ecfccb;
+  --color-amber-300: #bef264;
+  --color-amber-400: #a3e635;
+  --color-amber-500: #84cc16;
+  --color-amber-600: #65a30d;
+  --color-amber-700: #4d7c0f;
+  --color-cyan-200: #bae6fd;
+  --color-cyan-300: #7dd3fc;
+  --color-cyan-400: #38bdf8;
+  --color-cyan-500: #0ea5e9;
+  --color-cyan-600: #0284c7;
+  --color-slate-700: #26344d;
+  --color-slate-800: #151f33;
+  --color-slate-900: #0b1222;
+  --color-slate-950: #060a14;
+}
+
+html[data-theme="cyan-titanium"] {
+  --color-amber-100: #ffffff;
+  --color-amber-200: #f1f5f9;
+  --color-amber-300: #e2e8f0;
+  --color-amber-400: #e2e8f0;
+  --color-amber-500: #cbd5e1;
+  --color-amber-600: #94a3b8;
+  --color-amber-700: #64748b;
+  --color-cyan-200: #cffafe;
+  --color-cyan-300: #67e8f9;
+  --color-cyan-400: #22d3ee;
+  --color-cyan-500: #06b6d4;
+  --color-cyan-600: #0891b2;
+  --color-slate-700: #273245;
+  --color-slate-800: #161e2c;
+  --color-slate-900: #0d121c;
+  --color-slate-950: #070a10;
 }

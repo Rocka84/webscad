@@ -5,6 +5,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { Grid, Maximize2, Box, Layers, Film, SplitSquareVertical, SplitSquareHorizontal } from 'lucide-react';
 import { parseOffMesh } from '../services/offParser';
 import { useI18n } from '../i18n/useI18n';
+import { useTheme } from '../hooks/useTheme';
 
 export interface Viewport3DHandle {
   capturePngBlob: () => Promise<Blob | null>;
@@ -62,6 +63,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     ref
   ) => {
   const { t } = useI18n();
+  const { theme } = useTheme();
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -173,7 +177,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         for (const mesh of meshes) {
           const edgeGeometry = new THREE.EdgesGeometry(mesh.geometry, 28);
           const edgeMaterial = new THREE.LineBasicMaterial({
-            color: 0xb45309, // Amber 700
+            color: themeRef.current.viewport.edgesColor,
             linewidth: 1
           });
           const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
@@ -193,7 +197,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const height = container.clientHeight || 300;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0f19);
+    scene.background = new THREE.Color(themeRef.current.viewport.sceneBg);
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 2000);
@@ -253,7 +257,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     scene.add(dirLight2);
 
     // Grid (XY plane)
-    const grid = new THREE.GridHelper(200, 40, 0xf59e0b, 0x1e293b);
+    const grid = new THREE.GridHelper(
+      200,
+      40,
+      themeRef.current.viewport.gridCenter,
+      themeRef.current.viewport.gridLines
+    );
     grid.rotation.x = Math.PI / 2;
     grid.position.z = -0.01;
     grid.visible = showGridRef.current;
@@ -310,6 +319,54 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     if (gridRef.current) gridRef.current.visible = showGrid;
     if (axesRef.current) axesRef.current.visible = showGrid;
   }, [showGrid]);
+
+  // Live-update viewport background, grid, default STL material & edges on theme change without remounting WebGL
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+
+    scene.background = new THREE.Color(theme.viewport.sceneBg);
+
+    if (gridRef.current) {
+      const oldGrid = gridRef.current;
+      scene.remove(oldGrid);
+      oldGrid.geometry.dispose();
+      const oldMat = oldGrid.material;
+      if (Array.isArray(oldMat)) {
+        oldMat.forEach((m) => m.dispose());
+      } else {
+        oldMat.dispose();
+      }
+
+      const nextGrid = new THREE.GridHelper(
+        200,
+        40,
+        theme.viewport.gridCenter,
+        theme.viewport.gridLines
+      );
+      nextGrid.rotation.x = Math.PI / 2;
+      nextGrid.position.z = -0.01;
+      nextGrid.visible = showGridRef.current;
+      scene.add(nextGrid);
+      gridRef.current = nextGrid;
+    }
+
+    for (const mesh of mainMeshesRef.current) {
+      const mat = mesh.material;
+      if (mat instanceof THREE.MeshStandardMaterial && !mat.vertexColors) {
+        mat.color.setHex(theme.viewport.stlDefault);
+        mat.metalness = theme.viewport.stlMetalness;
+        mat.roughness = theme.viewport.stlRoughness;
+        mat.needsUpdate = true;
+      }
+    }
+
+    for (const seg of edgeSegmentsRef.current) {
+      if (seg.material instanceof THREE.LineBasicMaterial) {
+        seg.material.color.setHex(theme.viewport.edgesColor);
+      }
+    }
+  }, [theme]);
 
   // Update Scene Geometry (colored OFF or fallback STL, plus # highlight and % background overlays)
   useEffect(() => {
@@ -380,9 +437,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const geometry = stlLoader.parse(stlBuffer);
         geometry.computeVertexNormals();
         const material = new THREE.MeshStandardMaterial({
-          color: 0xf59e0b,
-          roughness: 0.35,
-          metalness: 0.15,
+          color: themeRef.current.viewport.stlDefault,
+          roughness: themeRef.current.viewport.stlRoughness,
+          metalness: themeRef.current.viewport.stlMetalness,
           wireframe: wireframeRef.current,
           side: THREE.DoubleSide
         });

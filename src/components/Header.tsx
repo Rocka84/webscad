@@ -22,7 +22,10 @@ import {
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { ThemeSwitcher } from './ThemeSwitcher';
 import { useI18n } from '../i18n/useI18n';
+import { useTheme } from '../hooks/useTheme';
+import { getThemeIconUrl } from '../services/theme';
 import { ProjectMeta } from '../services/libraryStorage';
 import { RenderMode } from '../services/openscad';
 import { DriveAuthState } from '../services/googleDrive';
@@ -100,6 +103,7 @@ export const Header: React.FC<HeaderProps> = ({
   durationMs
 }) => {
   const { t } = useI18n();
+  const { theme } = useTheme();
   const [showExportMenu, setShowExportMenu] = React.useState(false);
   const [showSettingsMenu, setShowSettingsMenu] = React.useState(false);
 
@@ -197,9 +201,13 @@ export const Header: React.FC<HeaderProps> = ({
           <PanelLeft className="w-4 h-4" />
         </button>
 
-        <div className="hidden sm:flex w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-amber-700 items-center justify-center text-slate-950 font-bold shadow-md shadow-amber-500/20 shrink-0">
-          <span className="font-mono text-xs font-black tracking-tight">WS</span>
-        </div>
+        <img
+          src={getThemeIconUrl(theme)}
+          alt="WebSCAD"
+          title="WebSCAD"
+          draggable={false}
+          className="hidden sm:block w-9 h-9 rounded-xl object-cover ring-1 ring-slate-700/70 shadow-md shrink-0 select-none"
+        />
 
         <div className="flex flex-col min-w-0 flex-1">
           <button
@@ -599,6 +607,10 @@ export const Header: React.FC<HeaderProps> = ({
                   <BookOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                   <span className="truncate">{t('header.settingsLibraries')}</span>
                 </button>
+
+                <div className="h-[1px] bg-slate-800 my-1.5" />
+
+                <ThemeSwitcher onSelect={() => setShowSettingsMenu(false)} />
 
                 <div className="h-[1px] bg-slate-800 my-1.5" />
 

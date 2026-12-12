@@ -8,8 +8,24 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="WebSCAD" />
-    <link rel="icon" type="image/png" href="icon-192.png" />
-    <link rel="apple-touch-icon" href="icon-192.png" />
+    <link id="app-favicon" rel="icon" type="image/png" href="icon-192.png" />
+    <link id="app-apple-touch-icon" rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <script>
+      try {
+        var t = localStorage.getItem('webscad_theme');
+        if (t === 'cobalt-lime' || t === 'cyan-titanium') {
+          document.documentElement.dataset.theme = t;
+          var mc = t === 'cobalt-lime' ? '#0b1222' : '#0d121c';
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', mc);
+          var iconHref = 'icons/webscad-' + t + '.png';
+          var fav = document.getElementById('app-favicon');
+          if (fav) fav.setAttribute('href', iconHref);
+          var touch = document.getElementById('app-apple-touch-icon');
+          if (touch) touch.setAttribute('href', iconHref);
+        }
+      } catch (e) {}
+    </script>
     <title>WebSCAD - OpenSCAD Web & Mobile</title>
   </head>
   <body class="h-full overflow-hidden antialiased bg-slate-950 text-slate-100">

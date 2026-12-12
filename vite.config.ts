@@ -18,7 +18,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'openscad/*'],
+      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icons/*', 'openscad/*'],
       manifest: {
         name: 'WebSCAD - OpenSCAD Web & Mobile',
         short_name: 'WebSCAD',

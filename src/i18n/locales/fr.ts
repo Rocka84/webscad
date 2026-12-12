@@ -6,6 +6,13 @@ export const fr: TranslationDictionary = {
   'language.title': 'Langue / Language',
   'language.ariaLabel': "Sélectionner la langue de l'interface",
 
+  // Theme switcher
+  'theme.title': 'Thèmes',
+  'theme.ariaLabel': 'Sélectionner le thème de l’interface',
+  'theme.amberCyan.name': 'Amber & Cyan',
+  'theme.cobaltLime.name': 'Cobalt & Lime',
+  'theme.cyanTitanium.name': 'Cyan & Titanium',
+
   // Common actions & nouns
   'common.close': 'Fermer',
   'common.cancel': 'Annuler',
