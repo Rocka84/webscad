@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Sliders,
   RefreshCw,
@@ -44,21 +44,55 @@ interface CustomizerProps {
   onActiveProfileChange: (profileName: string) => void;
   activeParamValues: Record<string, string>;
   onActiveParamValuesChange: (values: Record<string, string>, trigger?: CustomizerChangeTrigger) => void;
+  onDeferAutoRender?: () => void;
   isCustomizerMode?: boolean;
 }
 
 export const DESIGN_DEFAULTS_ID = '__design_defaults__';
 const DEFAULT_GROUP_KEY = '__parameters__';
 
-export type CustomizerChangeTrigger = 'immediate' | 'slider' | 'input' | 'none';
+export type CustomizerChangeTrigger =
+  | 'immediate'
+  | 'control'
+  | 'slider'
+  | 'input'
+  | 'hold'
+  | 'none';
 
 export const CUSTOMIZER_AUTO_RENDER_STORAGE_KEY = 'webscad_customizer_auto_render';
 
-export const CUSTOMIZER_DEBOUNCE_MS: Record<Exclude<CustomizerChangeTrigger, 'none'>, number> = {
+export const CUSTOMIZER_DEBOUNCE_MS: Record<
+  Exclude<CustomizerChangeTrigger, 'none' | 'hold'>,
+  number
+> = {
   immediate: 0,
-  slider: 250,
-  input: 450
+  control: 1200,
+  slider: 1200,
+  input: 1400
 };
+
+export const CUSTOMIZER_MAX_ADAPTIVE_DEBOUNCE_MS = 2000;
+
+/**
+ * Computes an input-type-aware debounce delay so fast multi-parameter edits can settle
+ * before triggering a render, scaling smoothly up to 2000 ms for heavier models.
+ */
+export function computeCustomizerDebounceMs(
+  trigger: Exclude<CustomizerChangeTrigger, 'none' | 'hold'>,
+  lastRenderDurationMs?: number
+): number {
+  const base = CUSTOMIZER_DEBOUNCE_MS[trigger];
+  if (base === 0) return 0;
+  if (
+    lastRenderDurationMs === undefined ||
+    !Number.isFinite(lastRenderDurationMs) ||
+    lastRenderDurationMs <= 0
+  ) {
+    return base;
+  }
+  const adaptive = Math.round(lastRenderDurationMs * 0.8);
+  return Math.min(CUSTOMIZER_MAX_ADAPTIVE_DEBOUNCE_MS, Math.max(base, adaptive));
+}
 
 export function readCustomizerAutoRenderPreference(
   storage?: Pick<Storage, 'getItem'> | null
@@ -188,6 +222,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
   onActiveProfileChange,
   activeParamValues,
   onActiveParamValuesChange,
+  onDeferAutoRender,
   isCustomizerMode = false
 }) => {
   const { t, tPlural } = useI18n();
@@ -198,6 +233,45 @@ export const Customizer: React.FC<CustomizerProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   const jsonInputRef = useRef<HTMLInputElement>(null);
+  const activeSliderDragRef = useRef(false);
+  const sliderChangedDuringDragRef = useRef(false);
+  const latestSliderValuesRef = useRef<Record<string, string> | null>(null);
+  const onActiveParamValuesChangeRef = useRef(onActiveParamValuesChange);
+  onActiveParamValuesChangeRef.current = onActiveParamValuesChange;
+  const onDeferAutoRenderRef = useRef(onDeferAutoRender);
+  onDeferAutoRenderRef.current = onDeferAutoRender;
+
+  const finishSliderDrag = useCallback(() => {
+    if (!activeSliderDragRef.current) return;
+    activeSliderDragRef.current = false;
+    window.removeEventListener('pointerup', finishSliderDrag);
+    window.removeEventListener('pointercancel', finishSliderDrag);
+    if (sliderChangedDuringDragRef.current && latestSliderValuesRef.current) {
+      const committed = latestSliderValuesRef.current;
+      sliderChangedDuringDragRef.current = false;
+      latestSliderValuesRef.current = null;
+      onActiveParamValuesChangeRef.current(committed, 'slider');
+    } else {
+      sliderChangedDuringDragRef.current = false;
+      latestSliderValuesRef.current = null;
+    }
+  }, []);
+
+  const startSliderDrag = useCallback(() => {
+    activeSliderDragRef.current = true;
+    sliderChangedDuringDragRef.current = false;
+    latestSliderValuesRef.current = null;
+    onDeferAutoRenderRef.current?.();
+    window.addEventListener('pointerup', finishSliderDrag, { once: true });
+    window.addEventListener('pointercancel', finishSliderDrag, { once: true });
+  }, [finishSliderDrag]);
+
+  useEffect(() => {
+    return () => {
+      window.removeEventListener('pointerup', finishSliderDrag);
+      window.removeEventListener('pointercancel', finishSliderDrag);
+    };
+  }, [finishSliderDrag]);
 
   // Filter out [Hidden] parameters defensively
   const visibleParams = useMemo(
@@ -298,7 +372,7 @@ export const Customizer: React.FC<CustomizerProps> = ({
     } else {
       nextValues[param.name] = serializeParamValue(param, param.initial);
     }
-    onActiveParamValuesChange(nextValues, 'immediate');
+    onActiveParamValuesChange(nextValues, 'control');
   };
 
   // Switch Profile
@@ -533,12 +607,18 @@ export const Customizer: React.FC<CustomizerProps> = ({
             onClick={() => {
               onRender(activeParamValues);
             }}
-            className={`px-3 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-semibold shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`relative px-3 py-1.5 text-xs rounded-xl flex items-center gap-1.5 active:scale-95 transition-all font-semibold shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
               !autoRender && hasUnrenderedChanges
                 ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
                 : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40'
             }`}
           >
+            {autoRender && hasUnrenderedChanges && !isRendering && (
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse shrink-0"
+              />
+            )}
             <RefreshCw
               className={`w-3.5 h-3.5 ${isRendering || isLoadingParams ? 'animate-spin' : ''}`}
             />
@@ -855,6 +935,8 @@ export const Customizer: React.FC<CustomizerProps> = ({
                           {hasOptions && (
                             <select
                               value={String(effectiveVal)}
+                              onPointerDown={() => onDeferAutoRenderRef.current?.()}
+                              onFocus={() => onDeferAutoRenderRef.current?.()}
                               onChange={(e) => {
                                 const valStr = e.target.value;
                                 if (param.type === 'number') {
@@ -862,10 +944,10 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                   handleParamChange(
                                     param,
                                     Number.isNaN(num) ? valStr : num,
-                                    'immediate'
+                                    'control'
                                   );
                                 } else {
-                                  handleParamChange(param, valStr, 'immediate');
+                                  handleParamChange(param, valStr, 'control');
                                 }
                               }}
                               className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
@@ -885,12 +967,17 @@ export const Customizer: React.FC<CustomizerProps> = ({
 
                           {/* 2. Boolean Checkbox */}
                           {!hasOptions && param.type === 'boolean' && (
-                            <label className="flex items-center gap-2.5 cursor-pointer py-0.5">
+                            <label
+                              onPointerDown={() => onDeferAutoRenderRef.current?.()}
+                              className="flex items-center gap-2.5 cursor-pointer py-0.5"
+                            >
                               <input
                                 type="checkbox"
                                 checked={Boolean(effectiveVal)}
+                                onPointerDown={() => onDeferAutoRenderRef.current?.()}
+                                onFocus={() => onDeferAutoRenderRef.current?.()}
                                 onChange={(e) =>
-                                  handleParamChange(param, e.target.checked, 'immediate')
+                                  handleParamChange(param, e.target.checked, 'control')
                                 }
                                 className="w-4 h-4 accent-amber-500 rounded bg-slate-800 border-slate-700"
                               />
@@ -922,12 +1009,16 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                     min={param.min}
                                     max={param.max}
                                     step={param.step ?? 'any'}
+                                    onPointerDown={() => onDeferAutoRenderRef.current?.()}
+                                    onFocus={() => onDeferAutoRenderRef.current?.()}
                                     onChange={(e) => {
                                       const parsed = parseFloat(e.target.value);
                                       if (!Number.isNaN(parsed)) {
                                         const nextVec = [...effectiveVal];
                                         nextVec[idx] = parsed;
                                         handleParamChange(param, nextVec, 'input');
+                                      } else {
+                                        onDeferAutoRenderRef.current?.();
                                       }
                                     }}
                                     className="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-amber-500 font-mono"
@@ -946,10 +1037,25 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                 max={param.max}
                                 step={param.step ?? 1}
                                 value={Number(effectiveVal)}
+                                onPointerDown={startSliderDrag}
+                                onFocus={() => onDeferAutoRenderRef.current?.()}
+                                onPointerUp={finishSliderDrag}
+                                onPointerCancel={finishSliderDrag}
                                 onChange={(e) => {
                                   const parsed = parseFloat(e.target.value);
                                   if (!Number.isNaN(parsed)) {
-                                    handleParamChange(param, parsed, 'slider');
+                                    if (activeSliderDragRef.current) {
+                                      const serialized = serializeParamValue(param, parsed);
+                                      const nextValues = {
+                                        ...activeParamValues,
+                                        [param.name]: serialized
+                                      };
+                                      sliderChangedDuringDragRef.current = true;
+                                      latestSliderValuesRef.current = nextValues;
+                                      onActiveParamValuesChange(nextValues, 'hold');
+                                    } else {
+                                      handleParamChange(param, parsed, 'slider');
+                                    }
                                   }
                                 }}
                                 className="flex-1 accent-amber-500 h-2 bg-slate-700 rounded-lg cursor-pointer"
@@ -960,10 +1066,14 @@ export const Customizer: React.FC<CustomizerProps> = ({
                                 max={param.max}
                                 step={param.step ?? 'any'}
                                 value={Number(effectiveVal)}
+                                onPointerDown={() => onDeferAutoRenderRef.current?.()}
+                                onFocus={() => onDeferAutoRenderRef.current?.()}
                                 onChange={(e) => {
                                   const parsed = parseFloat(e.target.value);
                                   if (!Number.isNaN(parsed)) {
                                     handleParamChange(param, parsed, 'input');
+                                  } else {
+                                    onDeferAutoRenderRef.current?.();
                                   }
                                 }}
                                 className="w-20 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none focus:border-amber-500 font-mono shrink-0"
@@ -979,10 +1089,14 @@ export const Customizer: React.FC<CustomizerProps> = ({
                               max={param.max}
                               step={param.step ?? 'any'}
                               value={Number(effectiveVal)}
+                              onPointerDown={() => onDeferAutoRenderRef.current?.()}
+                              onFocus={() => onDeferAutoRenderRef.current?.()}
                               onChange={(e) => {
                                 const parsed = parseFloat(e.target.value);
                                 if (!Number.isNaN(parsed)) {
                                   handleParamChange(param, parsed, 'input');
+                                } else {
+                                  onDeferAutoRenderRef.current?.();
                                 }
                               }}
                               className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
@@ -995,6 +1109,8 @@ export const Customizer: React.FC<CustomizerProps> = ({
                               type="text"
                               maxLength={param.maxLength}
                               value={String(effectiveVal)}
+                              onPointerDown={() => onDeferAutoRenderRef.current?.()}
+                              onFocus={() => onDeferAutoRenderRef.current?.()}
                               onChange={(e) => handleParamChange(param, e.target.value, 'input')}
                               className="bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-amber-500 font-mono"
                             />

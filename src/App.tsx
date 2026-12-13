@@ -6,7 +6,7 @@ import {
   Customizer,
   DESIGN_DEFAULTS_ID,
   CUSTOMIZER_AUTO_RENDER_STORAGE_KEY,
-  CUSTOMIZER_DEBOUNCE_MS,
+  computeCustomizerDebounceMs,
   readCustomizerAutoRenderPreference,
   type CustomizerChangeTrigger
 } from './components/Customizer';
@@ -153,6 +153,7 @@ interface QueuedRender {
   paramValues: Record<string, string>;
   mode: RenderMode;
   animationTime?: number;
+  fromCustomizer?: boolean;
 }
 
 export function App() {
@@ -209,7 +210,13 @@ export function App() {
   const [hasUnrenderedParamChanges, setHasUnrenderedParamChanges] = useState(false);
   const customizerAutoRenderRef = useRef(customizerAutoRender);
   const customizerRenderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCustomizerTimerRef = useRef<{
+    values: Record<string, string>;
+    delayMs: number;
+    run: () => void;
+  } | null>(null);
   const clearCustomizerRenderTimer = useCallback(() => {
+    pendingCustomizerTimerRef.current = null;
     if (customizerRenderTimerRef.current !== null) {
       clearTimeout(customizerRenderTimerRef.current);
       customizerRenderTimerRef.current = null;
@@ -223,6 +230,8 @@ export function App() {
   const [stdout, setStdout] = useState('');
   const [stderr, setStderr] = useState('');
   const [durationMs, setDurationMs] = useState<number | undefined>(undefined);
+  const durationMsRef = useRef<number | undefined>(durationMs);
+  durationMsRef.current = durationMs;
 
   // Modals & Drawers
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
@@ -590,7 +599,8 @@ export function App() {
       mainPath: string = activeFilePath,
       paramValuesToPass: Record<string, string> = activeParamValues,
       mode: RenderMode = 'preview',
-      animationTimeOverride?: number | null
+      animationTimeOverride?: number | null,
+      options?: { fromCustomizer?: boolean }
     ) => {
       const resolvedAnimTime =
         animationTimeOverride === null
@@ -599,11 +609,10 @@ export function App() {
           ? animationTimeOverride
           : animationTimeRef.current;
 
-      clearCustomizerRenderTimer();
-      setHasUnrenderedParamChanges(false);
-      setDismissedCustomizerError(false);
-
       if (isRenderingRef.current) {
+        if (!options?.fromCustomizer) {
+          clearCustomizerRenderTimer();
+        }
         pendingRenderRef.current = {
           code: codeToRender,
           files: filesToPass,
@@ -611,10 +620,15 @@ export function App() {
           mainPath,
           paramValues: paramValuesToPass,
           mode,
-          animationTime: resolvedAnimTime
+          animationTime: resolvedAnimTime,
+          fromCustomizer: Boolean(options?.fromCustomizer)
         };
         return;
       }
+
+      clearCustomizerRenderTimer();
+      setHasUnrenderedParamChanges(false);
+      setDismissedCustomizerError(false);
 
       isRenderingRef.current = true;
       setIsRendering(true);
@@ -684,6 +698,10 @@ export function App() {
         const queued = pendingRenderRef.current;
         if (queued) {
           pendingRenderRef.current = null;
+          // If a newer customizer debounce timer is counting down, let the debounce timer fire with the latest values
+          if (queued.fromCustomizer && customizerRenderTimerRef.current !== null) {
+            return;
+          }
           handleRender(
             queued.code,
             queued.files,
@@ -691,7 +709,8 @@ export function App() {
             queued.mainPath,
             queued.paramValues,
             queued.mode,
-            queued.animationTime === undefined ? null : queued.animationTime
+            queued.animationTime === undefined ? null : queued.animationTime,
+            { fromCustomizer: queued.fromCustomizer }
           );
         }
       }
@@ -1541,6 +1560,9 @@ export function App() {
   // Cancel any pending debounced Customizer render on file/project switch or unmount
   useEffect(() => {
     clearCustomizerRenderTimer();
+    if (pendingRenderRef.current?.fromCustomizer) {
+      pendingRenderRef.current = null;
+    }
     setHasUnrenderedParamChanges(false);
     setDismissedCustomizerError(false);
   }, [activeProjectId, activeFilePath, clearCustomizerRenderTimer]);
@@ -1679,13 +1701,22 @@ export function App() {
     [activeProjectId, activeFilePath, companionJsonPath, scheduleAutoSync]
   );
 
-  // Update active Customizer parameter overrides (with input-type-aware debounced auto-render)
+  // Update active Customizer parameter overrides (with input-type-aware adaptive debounced auto-render)
   const handleActiveParamValuesChange = useCallback(
     (values: Record<string, string>, trigger: CustomizerChangeTrigger = 'immediate') => {
       setActiveParamValues(values);
       clearCustomizerRenderTimer();
 
+      if (trigger !== 'none' && pendingRenderRef.current?.fromCustomizer) {
+        pendingRenderRef.current = null;
+      }
+
       if (trigger === 'none') {
+        return;
+      }
+
+      if (trigger === 'hold') {
+        setHasUnrenderedParamChanges(true);
         return;
       }
 
@@ -1698,16 +1729,41 @@ export function App() {
         return;
       }
 
-      const delayMs = CUSTOMIZER_DEBOUNCE_MS[trigger];
+      const delayMs = computeCustomizerDebounceMs(trigger, durationMsRef.current);
       if (delayMs === 0) {
         setHasUnrenderedParamChanges(false);
-        handleRender(code, projectFiles, installedLibraries, activeFilePath, values);
+        handleRender(
+          code,
+          projectFiles,
+          installedLibraries,
+          activeFilePath,
+          values,
+          'preview',
+          undefined,
+          { fromCustomizer: true }
+        );
       } else {
         setHasUnrenderedParamChanges(true);
-        customizerRenderTimerRef.current = setTimeout(() => {
+        const triggerPendingRender = () => {
+          pendingCustomizerTimerRef.current = null;
           customizerRenderTimerRef.current = null;
-          handleRender(code, projectFiles, installedLibraries, activeFilePath, values);
-        }, delayMs);
+          handleRender(
+            code,
+            projectFiles,
+            installedLibraries,
+            activeFilePath,
+            values,
+            'preview',
+            undefined,
+            { fromCustomizer: true }
+          );
+        };
+        pendingCustomizerTimerRef.current = {
+          values,
+          delayMs,
+          run: triggerPendingRender
+        };
+        customizerRenderTimerRef.current = setTimeout(triggerPendingRender, delayMs);
       }
     },
     [
@@ -1720,6 +1776,21 @@ export function App() {
       handleRender
     ]
   );
+
+  // Restart an active auto-render countdown when the user starts interacting with another parameter control
+  const deferCustomizerAutoRender = useCallback(() => {
+    if (
+      customizerRenderTimerRef.current === null ||
+      !pendingCustomizerTimerRef.current ||
+      !customizerAutoRenderRef.current ||
+      !isWasmReady
+    ) {
+      return;
+    }
+    const { delayMs, run } = pendingCustomizerTimerRef.current;
+    clearTimeout(customizerRenderTimerRef.current);
+    customizerRenderTimerRef.current = setTimeout(run, delayMs);
+  }, [isWasmReady]);
 
   const handleCustomizerAutoRenderChange = useCallback(
     (enabled: boolean) => {
@@ -4291,6 +4362,7 @@ export function App() {
                       onActiveProfileChange={setActiveProfile}
                       activeParamValues={activeParamValues}
                       onActiveParamValuesChange={handleActiveParamValuesChange}
+                      onDeferAutoRender={deferCustomizerAutoRender}
                       isCustomizerMode={isCustomizerMode}
                     />
                   )}
