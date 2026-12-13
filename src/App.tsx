@@ -91,6 +91,7 @@ import {
 import {
   AppMode,
   ShareTarget,
+  getShareTargetDisplayHint,
   parseAppModeFromSearch,
   parseShareLinkFromSearch,
   shareViewToAppView,
@@ -157,6 +158,9 @@ interface QueuedRender {
 export function App() {
   const { t, tPlural, locale } = useI18n();
   const { isKeyboardOpen } = useMobileViewport();
+  const initialShareTargetRef = useRef<ShareTarget | null>(
+    typeof window !== 'undefined' ? parseShareLinkFromSearch(window.location.search) : null
+  );
   const [appMode, setAppMode] = useState<AppMode>(() =>
     typeof window !== 'undefined' ? parseAppModeFromSearch(window.location.search) : 'full'
   );
@@ -176,9 +180,13 @@ export function App() {
   const [projectsList, setProjectsList] = useState<ProjectListItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [activeProjectMeta, setActiveProjectMeta] = useState<ProjectMeta | null>(null);
-  const [activeFilePath, setActiveFilePath] = useState<string>('main.scad');
+  const [activeFilePath, setActiveFilePath] = useState<string>(() =>
+    initialShareTargetRef.current ? '' : 'main.scad'
+  );
   const [projectFiles, setProjectFiles] = useState<Record<string, ProjectFileContent>>({});
-  const [code, setCode] = useState(() => getLocalizedTemplate('parametric_box').code);
+  const [code, setCode] = useState<string>(() =>
+    initialShareTargetRef.current ? '' : getLocalizedTemplate('parametric_box').code
+  );
   const [installedLibraries, setInstalledLibraries] = useState<Record<string, string>>({});
   const [installedFonts, setInstalledFonts] = useState<Record<string, Uint8Array>>({});
   const [stlBuffer, setStlBuffer] = useState<ArrayBuffer | null>(null);
@@ -276,7 +284,21 @@ export function App() {
     progressText: string;
     errorMessage?: string;
     authError?: SharedLoadAuthRequiredError;
-  } | null>(null);
+  } | null>(() => {
+    const initialTarget = initialShareTargetRef.current;
+    if (!initialTarget) return null;
+    return {
+      status: 'loading',
+      target: initialTarget,
+      progressText:
+        initialTarget.source === 'github'
+          ? translate('app.loadingSharedGitHub', {
+              owner: initialTarget.owner,
+              repo: initialTarget.repo
+            })
+          : translate('app.loadingSharedDrive')
+    };
+  });
   const [shareModalContext, setShareModalContext] = useState<{
     project: ProjectListItem | ProjectMeta | null;
     files?: Record<string, ProjectFileContent>;
@@ -980,18 +1002,36 @@ export function App() {
 
   // Update document title to highlight Customizer Mode, shared previews, or unsynced GitHub projects
   useEffect(() => {
+    const pendingShareHint = sharedLoadState
+      ? getShareTargetDisplayHint(sharedLoadState.target)
+      : '';
+    const loadedName = sharedSession?.displayName || activeProjectMeta?.name || pendingShareHint;
+
     if (isCustomizerMode) {
-      document.title = t('app.docTitleCustomizer', {
-        name: sharedSession ? sharedSession.displayName : projectDisplayName
-      });
+      document.title = loadedName
+        ? t('app.docTitleCustomizer', { name: loadedName })
+        : 'WebSCAD Customizer';
     } else if (sharedSession) {
       document.title = t('app.docTitleShared', { name: sharedSession.displayName });
+    } else if (sharedLoadState) {
+      document.title = pendingShareHint
+        ? t('app.docTitleShared', { name: pendingShareHint })
+        : 'WebSCAD';
+    } else if (!activeProjectMeta) {
+      document.title = 'WebSCAD';
     } else if (hasAnyUnsyncedGitHub) {
-      document.title = t('app.docTitleDirty', { name: projectDisplayName });
+      document.title = t('app.docTitleDirty', { name: activeProjectMeta.name });
     } else {
-      document.title = t('app.docTitleNormal', { name: projectDisplayName });
+      document.title = t('app.docTitleNormal', { name: activeProjectMeta.name });
     }
-  }, [isCustomizerMode, sharedSession, hasAnyUnsyncedGitHub, projectDisplayName, t]);
+  }, [
+    isCustomizerMode,
+    sharedSession,
+    sharedLoadState,
+    activeProjectMeta,
+    hasAnyUnsyncedGitHub,
+    t
+  ]);
 
   // Preload GIS whenever the shared-link auth screen requires Google Drive sign-in
   useEffect(() => {
@@ -1713,7 +1753,13 @@ export function App() {
   // Auto-render & extract Customizer parameters once WASM and storage are ready
   const initialRenderDone = useRef(false);
   useEffect(() => {
-    if (isWasmReady && isStorageReady && !sharedLoadState && !initialRenderDone.current) {
+    if (
+      isWasmReady &&
+      isStorageReady &&
+      !sharedLoadState &&
+      (activeProjectMeta || !initialShareTargetRef.current) &&
+      !initialRenderDone.current
+    ) {
       initialRenderDone.current = true;
       handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
       extractParamsForFile(code, projectFiles, installedLibraries, activeFilePath);
@@ -1722,6 +1768,7 @@ export function App() {
     isWasmReady,
     isStorageReady,
     sharedLoadState,
+    activeProjectMeta,
     handleRender,
     extractParamsForFile,
     code,

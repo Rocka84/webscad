@@ -24,6 +24,9 @@
           var touch = document.getElementById('app-apple-touch-icon');
           if (touch) touch.setAttribute('href', iconHref);
         }
+        if (/(?:^|[?&])mode=(?:customizer|custom|customizer-only)(?:&|$)/i.test(window.location.search)) {
+          document.title = 'WebSCAD Customizer';
+        }
       } catch (e) {}
     </script>
     <title>WebSCAD - OpenSCAD Web & Mobile</title>

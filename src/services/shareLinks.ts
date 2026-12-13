@@ -329,6 +329,25 @@ export function buildShareUrl(target: ShareTarget, baseUrl?: string): string {
 }
 
 /**
+ * Returns a clean preliminary display name from URL share params before remote metadata loads.
+ */
+export function getShareTargetDisplayHint(target: ShareTarget): string {
+  if (target.name?.trim()) return target.name.trim();
+  if (target.file?.trim()) {
+    const fileBase = target.file.split('/').pop()?.replace(/\.scad$/i, '').trim();
+    if (fileBase) return fileBase;
+  }
+  if (target.source === 'github') {
+    if (target.subPath?.trim()) {
+      const subBase = target.subPath.split('/').pop()?.trim();
+      if (subBase) return `${target.repo}-${subBase}`;
+    }
+    return target.repo;
+  }
+  return '';
+}
+
+/**
  * Removes only the `mode` query parameter from a URL while preserving share target, subpath, hash, and other params.
  */
 export function stripAppModeFromUrl(urlStr?: string): string {
