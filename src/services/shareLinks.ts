@@ -3,6 +3,7 @@ import { normalizeSubPath } from './gitUtils';
 
 export type ShareViewMode = 'editor' | 'customizer' | 'code' | '3d';
 export type ShareSourceType = 'github' | 'gdrive';
+export type AppMode = 'full' | 'customizer';
 
 export interface GitHubShareTarget {
   source: 'github';
@@ -12,6 +13,7 @@ export interface GitHubShareTarget {
   subPath?: string;
   file?: string;
   view: ShareViewMode;
+  mode?: AppMode;
   preset?: string;
   name?: string;
 }
@@ -21,6 +23,7 @@ export interface GoogleDriveShareTarget {
   driveId: string;
   file?: string;
   view: ShareViewMode;
+  mode?: AppMode;
   preset?: string;
   name?: string;
 }
@@ -37,6 +40,7 @@ const SHARE_QUERY_KEYS = [
   'drive',
   'file',
   'view',
+  'mode',
   'preset',
   'name'
 ] as const;
@@ -50,6 +54,20 @@ export function normalizeShareFilePath(raw?: string | null): string | undefined 
   if (!trimmed) return undefined;
   const norm = normalizeRelativePath(trimmed);
   return norm || undefined;
+}
+
+/**
+ * Parses URL `mode` parameter into canonical `AppMode` (`full` default).
+ */
+export function parseAppModeFromSearch(search: string): AppMode {
+  const cleanSearch = search.startsWith('?') ? search.slice(1) : search;
+  if (!cleanSearch) return 'full';
+  const params = new URLSearchParams(cleanSearch);
+  const raw = (params.get('mode') || '').trim().toLowerCase();
+  if (raw === 'customizer' || raw === 'custom' || raw === 'customizer-only') {
+    return 'customizer';
+  }
+  return 'full';
 }
 
 /**
@@ -219,7 +237,9 @@ export function parseShareLinkFromSearch(search: string): ShareTarget | null {
   if (!cleanSearch) return null;
 
   const params = new URLSearchParams(cleanSearch);
-  const view = parseShareViewMode(params.get('view'));
+  const appMode = parseAppModeFromSearch(cleanSearch);
+  const view: ShareViewMode =
+    appMode === 'customizer' ? 'customizer' : parseShareViewMode(params.get('view'));
   const explicitFile = normalizeShareFilePath(params.get('file'));
   const preset = getFirstNonEmptyParam(params, ['preset']);
   const name = getFirstNonEmptyParam(params, ['name']);
@@ -242,6 +262,7 @@ export function parseShareLinkFromSearch(search: string): ShareTarget | null {
       ...(subPath ? { subPath } : {}),
       ...(file ? { file } : {}),
       view,
+      ...(appMode === 'customizer' ? { mode: 'customizer' as const } : {}),
       ...(preset ? { preset } : {}),
       ...(name ? { name } : {})
     };
@@ -256,6 +277,7 @@ export function parseShareLinkFromSearch(search: string): ShareTarget | null {
       driveId: parsed.id,
       ...(explicitFile ? { file: explicitFile } : {}),
       view,
+      ...(appMode === 'customizer' ? { mode: 'customizer' as const } : {}),
       ...(preset ? { preset } : {}),
       ...(name ? { name } : {})
     };
@@ -291,7 +313,11 @@ export function buildShareUrl(target: ShareTarget, baseUrl?: string): string {
 
   const cleanFile = normalizeShareFilePath(target.file);
   if (cleanFile) otherParams.set('file', cleanFile);
-  otherParams.set('view', target.view);
+  if (target.mode === 'customizer') {
+    otherParams.set('mode', 'customizer');
+  } else {
+    otherParams.set('view', target.view);
+  }
   if (target.preset?.trim()) otherParams.set('preset', target.preset.trim());
   if (target.name?.trim()) otherParams.set('name', target.name.trim());
 
@@ -299,6 +325,18 @@ export function buildShareUrl(target: ShareTarget, baseUrl?: string): string {
   if (restQuery) queryParts.push(restQuery);
 
   url.search = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
+  return url.toString();
+}
+
+/**
+ * Removes only the `mode` query parameter from a URL while preserving share target, subpath, hash, and other params.
+ */
+export function stripAppModeFromUrl(urlStr?: string): string {
+  const raw =
+    urlStr ||
+    (typeof window !== 'undefined' ? window.location.href : 'https://webscad.local/');
+  const url = new URL(raw);
+  url.searchParams.delete('mode');
   return url.toString();
 }
 

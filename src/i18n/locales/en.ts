@@ -98,6 +98,10 @@ export const en = {
   'header.preview': 'Preview',
   'header.renderTitle': 'Full Render (F6) – $preview=false, export-ready',
   'header.render': 'Render',
+  'header.customizerModeBadge': 'Customizer',
+  'header.export': 'Export',
+  'header.fullMode': 'Full Mode',
+  'header.fullModeTitle': 'Switch to Full Mode (with code editor & project manager)',
 
   // Bottom Navigation & Active File Bar
   'nav.code': 'Code',
@@ -198,6 +202,8 @@ export const en = {
   'customizer.exportStlTitle': 'Export customized model as STL (F7)',
   'customizer.stl': 'STL',
   'customizer.reRender': 'Re-render',
+  'customizer.resetAll': 'Reset',
+  'customizer.resetAllTitle': 'Reset all parameters to Design Defaults',
   'customizer.profiles': 'Profiles',
   'customizer.loadedFromTitle': 'Loaded from: {path}',
   'customizer.importJsonTitle': 'Import JSON profiles',
@@ -217,6 +223,8 @@ export const en = {
   'customizer.collapseAll': 'Collapse all',
   'customizer.loadingParams': 'Reading OpenSCAD Customizer parameters...',
   'customizer.noParamsTitle': 'No customizable parameters found.',
+  'customizer.noParamsCustomizerMode':
+    'This model has no customizable parameters. You can export it directly as STL or 3MF.',
   'customizer.noParamsHintBefore': 'Add variables like',
   'customizer.noParamsHintOr': 'or',
   'customizer.noParamsHintAfter': '.',
@@ -758,6 +766,13 @@ export const en = {
   'share.otherViews': 'More views:',
   'share.viewCodeOnly': 'Code only',
   'share.view3dOnly': '3D only',
+  'share.customizerModeToggle': 'Customizer Mode (customize & export only)',
+  'share.customizerModeDesc':
+    'Hides code editor, project management and sign-in prompts — ideal for Printables links.',
+  'share.customizerModePrivateGitHubWarn':
+    'Note: Customizer Mode never prompts for GitHub tokens. Private repositories cannot be opened there without switching to Full Mode.',
+  'share.customizerModeDriveWarn':
+    'Note: Customizer Mode never prompts for Google sign-in. Share the Drive folder publicly and configure a public Drive API key.',
   'share.startPresetLabel': 'Initial profile from {path} (optional)',
   'share.defaultPresetOption': 'Default (Design Defaults)',
   'share.readyLinkTitle': 'Ready WebSCAD Link',
@@ -781,6 +796,7 @@ export const en = {
   'conflict.resolveButton': 'Resolve conflicts',
 
   // App.tsx toasts, alerts, overlays & banners
+  'app.docTitleCustomizer': '{name} — WebSCAD Customizer',
   'app.docTitleShared': '{name} (Shared) — WebSCAD',
   'app.docTitleDirty': '● {name} (unpushed) — WebSCAD',
   'app.docTitleNormal': '{name} — WebSCAD',
@@ -907,10 +923,22 @@ export const en = {
   'app.missingLibraryLabel': 'Missing library:',
   'app.missingLibraryMore': '+{count} more',
   'app.downloadFromWeb': 'Load from web',
+  'app.downloadFromWebExternal': 'Load from web (external)',
+  'app.downloadFromWebExternalTitle':
+    'Explicitly downloads the required public OpenSCAD library from jsDelivr / GitHub',
   'app.manageLibraries': 'Manage',
   'app.sharedOverlayLoading': 'Opening shared project…',
   'app.sharedOverlayAuth': 'Access / sign-in required',
   'app.sharedOverlayError': 'Could not load shared link',
+  'app.customizerOverlayLoading': 'Loading 3D model…',
+  'app.customizerOverlayUnavailable': 'Model not publicly accessible',
+  'app.customizerOverlayError': 'Could not load model',
+  'app.customizerAuthGitHub':
+    'This GitHub repository is private or could not be found. Customizer Mode does not ask for login tokens.',
+  'app.customizerAuthDrive':
+    'This Google Drive link is not publicly accessible without sign-in (folder not public or no public API key configured).',
+  'app.switchToFullMode': 'Switch to Full Mode',
+  'app.customizerRenderError': 'Could not render the model with the current parameters.',
   'app.sharedDriveLabel': 'Google Drive: {id}',
   'app.signInGoogleAndOpen': 'Sign in with Google & open',
   'app.enterGitHubToken': 'Enter GitHub token',

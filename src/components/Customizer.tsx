@@ -44,6 +44,7 @@ interface CustomizerProps {
   onActiveProfileChange: (profileName: string) => void;
   activeParamValues: Record<string, string>;
   onActiveParamValuesChange: (values: Record<string, string>, trigger?: CustomizerChangeTrigger) => void;
+  isCustomizerMode?: boolean;
 }
 
 export const DESIGN_DEFAULTS_ID = '__design_defaults__';
@@ -186,7 +187,8 @@ export const Customizer: React.FC<CustomizerProps> = ({
   activeProfile,
   onActiveProfileChange,
   activeParamValues,
-  onActiveParamValuesChange
+  onActiveParamValuesChange,
+  isCustomizerMode = false
 }) => {
   const { t, tPlural } = useI18n();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -439,13 +441,15 @@ export const Customizer: React.FC<CustomizerProps> = ({
   return (
     <div className="flex flex-col h-full bg-slate-900 overflow-y-auto p-3 sm:p-4 gap-3">
       {/* Hidden file input for importing JSON presets */}
-      <input
-        ref={jsonInputRef}
-        type="file"
-        accept=".json"
-        onChange={handleImportJson}
-        className="hidden"
-      />
+      {!isCustomizerMode && (
+        <input
+          ref={jsonInputRef}
+          type="file"
+          accept=".json"
+          onChange={handleImportJson}
+          className="hidden"
+        />
+      )}
 
       {/* Customizer Header */}
       <div className="flex flex-wrap items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 gap-2">
@@ -464,6 +468,17 @@ export const Customizer: React.FC<CustomizerProps> = ({
           )}
         </div>
         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          {isCustomizerMode && modifiedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => handleSelectProfile(DESIGN_DEFAULTS_ID)}
+              title={t('customizer.resetAllTitle')}
+              className="px-2.5 py-1.5 text-xs rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-100 border border-slate-700/70 flex items-center gap-1.5 active:scale-95 transition-all font-medium shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{t('customizer.resetAll')}</span>
+            </button>
+          )}
           <button
             type="button"
             role="switch"
@@ -533,139 +548,145 @@ export const Customizer: React.FC<CustomizerProps> = ({
       </div>
 
       {/* Profile / Preset Toolbar (OpenSCAD Compatible) */}
-      <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col gap-2.5 shadow-sm shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-slate-300 font-medium text-xs min-w-0">
-            <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>{t('customizer.profiles')}</span>
-            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-400">
-              {profileKeys.length}
-            </span>
-            {companionJsonPath && (
-              <span
-                title={t('customizer.loadedFromTitle', { path: companionJsonPath })}
-                className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20 truncate max-w-[190px]"
-              >
-                <FileJson className="w-3 h-3 shrink-0" />
-                <span className="truncate">{companionJsonPath}</span>
+      {(!isCustomizerMode || profileKeys.length > 0) && (
+        <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col gap-2.5 shadow-sm shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-slate-300 font-medium text-xs min-w-0">
+              <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>{t('customizer.profiles')}</span>
+              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-400">
+                {profileKeys.length}
               </span>
+              {!isCustomizerMode && companionJsonPath && (
+                <span
+                  title={t('customizer.loadedFromTitle', { path: companionJsonPath })}
+                  className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20 truncate max-w-[190px]"
+                >
+                  <FileJson className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{companionJsonPath}</span>
+                </span>
+              )}
+            </div>
+
+            {!isCustomizerMode && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  onClick={() => jsonInputRef.current?.click()}
+                  title={t('customizer.importJsonTitle')}
+                  className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={handleExportJson}
+                  title={t('customizer.exportJsonTitle')}
+                  className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              onClick={() => jsonInputRef.current?.click()}
-              title={t('customizer.importJsonTitle')}
-              className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
+          {/* Profile Selector & Actions */}
+          <div className="flex items-center gap-1.5">
+            <select
+              value={activeProfile}
+              onChange={(e) => handleSelectProfile(e.target.value)}
+              className="flex-1 min-w-0 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-xl px-2.5 py-2 focus:outline-none focus:border-amber-500 font-medium truncate"
             >
-              <Upload className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={handleExportJson}
-              title={t('customizer.exportJsonTitle')}
-              className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition-colors text-[11px] flex items-center gap-1"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
+              <option value={DESIGN_DEFAULTS_ID}>{t('customizer.designDefaults')}</option>
+              {profileKeys.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+
+            {/* New Profile Button */}
+            {!isCustomizerMode && (
+              <button
+                onClick={() => setIsCreatingProfile(true)}
+                title={t('customizer.newProfileTitle')}
+                className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-400 rounded-xl active:scale-95 transition-transform shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            )}
+
+            {/* Save Profile Button */}
+            {!isCustomizerMode && activeProfile !== DESIGN_DEFAULTS_ID && (
+              <button
+                onClick={handleSaveProfile}
+                title={t('customizer.saveProfileTitle')}
+                className={`rounded-xl transition-all active:scale-95 shrink-0 flex items-center gap-1 ${
+                  justSaved
+                    ? 'px-2.5 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs font-semibold'
+                    : isProfileModified
+                    ? 'px-2.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-sm shadow-amber-500/20'
+                    : 'p-2 bg-slate-800 hover:bg-slate-700 text-slate-300'
+                }`}
+              >
+                {justSaved ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('common.saved')}</span>
+                  </>
+                ) : isProfileModified ? (
+                  <>
+                    <Save className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('common.save')}</span>
+                  </>
+                ) : (
+                  <Save className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            {/* Delete Profile Button */}
+            {!isCustomizerMode && activeProfile !== DESIGN_DEFAULTS_ID && (
+              <button
+                onClick={handleDeleteProfile}
+                title={t('customizer.deleteProfileTitle')}
+                className="p-2 bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 rounded-xl active:scale-95 transition-transform shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
           </div>
-        </div>
 
-        {/* Profile Selector & Actions */}
-        <div className="flex items-center gap-1.5">
-          <select
-            value={activeProfile}
-            onChange={(e) => handleSelectProfile(e.target.value)}
-            className="flex-1 min-w-0 bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-xl px-2.5 py-2 focus:outline-none focus:border-amber-500 font-medium truncate"
-          >
-            <option value={DESIGN_DEFAULTS_ID}>{t('customizer.designDefaults')}</option>
-            {profileKeys.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-
-          {/* New Profile Button */}
-          <button
-            onClick={() => setIsCreatingProfile(true)}
-            title={t('customizer.newProfileTitle')}
-            className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-400 rounded-xl active:scale-95 transition-transform shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-
-          {/* Save Profile Button */}
-          {activeProfile !== DESIGN_DEFAULTS_ID && (
-            <button
-              onClick={handleSaveProfile}
-              title={t('customizer.saveProfileTitle')}
-              className={`rounded-xl transition-all active:scale-95 shrink-0 flex items-center gap-1 ${
-                justSaved
-                  ? 'px-2.5 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs font-semibold'
-                  : isProfileModified
-                  ? 'px-2.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-sm shadow-amber-500/20'
-                  : 'p-2 bg-slate-800 hover:bg-slate-700 text-slate-300'
-              }`}
-            >
-              {justSaved ? (
-                <>
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('common.saved')}</span>
-                </>
-              ) : isProfileModified ? (
-                <>
-                  <Save className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('common.save')}</span>
-                </>
-              ) : (
-                <Save className="w-4 h-4" />
-              )}
-            </button>
-          )}
-
-          {/* Delete Profile Button */}
-          {activeProfile !== DESIGN_DEFAULTS_ID && (
-            <button
-              onClick={handleDeleteProfile}
-              title={t('customizer.deleteProfileTitle')}
-              className="p-2 bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 rounded-xl active:scale-95 transition-transform shrink-0"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+          {/* Create Profile Inline Input */}
+          {!isCustomizerMode && isCreatingProfile && (
+            <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/80">
+              <input
+                type="text"
+                placeholder={t('customizer.newProfilePlaceholder')}
+                value={newProfileName}
+                onChange={(e) => setNewProfileName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleCreateProfile()}
+                autoFocus
+                className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-xs focus:outline-none focus:border-amber-500"
+              />
+              <button
+                onClick={handleCreateProfile}
+                disabled={!newProfileName.trim()}
+                className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 text-slate-950 font-bold rounded-xl text-xs transition-colors shrink-0"
+              >
+                {t('common.save')}
+              </button>
+              <button
+                onClick={() => {
+                  setIsCreatingProfile(false);
+                  setNewProfileName('');
+                }}
+                className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-xl text-xs shrink-0"
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
           )}
         </div>
-
-        {/* Create Profile Inline Input */}
-        {isCreatingProfile && (
-          <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/80">
-            <input
-              type="text"
-              placeholder={t('customizer.newProfilePlaceholder')}
-              value={newProfileName}
-              onChange={(e) => setNewProfileName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleCreateProfile()}
-              autoFocus
-              className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-xs focus:outline-none focus:border-amber-500"
-            />
-            <button
-              onClick={handleCreateProfile}
-              disabled={!newProfileName.trim()}
-              className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 text-slate-950 font-bold rounded-xl text-xs transition-colors shrink-0"
-            >
-              {t('common.save')}
-            </button>
-            <button
-              onClick={() => {
-                setIsCreatingProfile(false);
-                setNewProfileName('');
-              }}
-              className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-xl text-xs shrink-0"
-            >
-              {t('common.cancel')}
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Parameter Search & Expand/Collapse Bar */}
       {visibleParams.length > 8 && (
@@ -714,13 +735,17 @@ export const Customizer: React.FC<CustomizerProps> = ({
         <div className="text-center py-12 text-slate-400 text-xs flex flex-col items-center gap-3">
           <Sliders className="w-8 h-8 text-slate-600" />
           <p>{t('customizer.noParamsTitle')}</p>
-          <p className="max-w-xs text-slate-500">
-            {t('customizer.noParamsHintBefore')}{' '}
-            <code className="text-amber-400">length = 40; // [10:100]</code>{' '}
-            {t('customizer.noParamsHintOr')}{' '}
-            <code className="text-amber-400">part = "box"; // [box, lid]</code>
-            {t('customizer.noParamsHintAfter')}
-          </p>
+          {isCustomizerMode ? (
+            <p className="max-w-xs text-slate-500">{t('customizer.noParamsCustomizerMode')}</p>
+          ) : (
+            <p className="max-w-xs text-slate-500">
+              {t('customizer.noParamsHintBefore')}{' '}
+              <code className="text-amber-400">length = 40; // [10:100]</code>{' '}
+              {t('customizer.noParamsHintOr')}{' '}
+              <code className="text-amber-400">part = "box"; // [box, lid]</code>
+              {t('customizer.noParamsHintAfter')}
+            </p>
+          )}
         </div>
       ) : Object.keys(filteredGroupedParams).length === 0 ? (
         <div className="text-center py-10 text-slate-500 text-xs flex flex-col items-center gap-2">

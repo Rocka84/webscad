@@ -101,6 +101,10 @@ export const de: TranslationDictionary = {
   'header.preview': 'Vorschau',
   'header.renderTitle': 'Voll rendern (F6) – $preview=false, exportfertig',
   'header.render': 'Render',
+  'header.customizerModeBadge': 'Customizer',
+  'header.export': 'Export',
+  'header.fullMode': 'Vollmodus',
+  'header.fullModeTitle': 'In den Vollmodus (mit Code-Editor & Projektverwaltung) wechseln',
 
   // Bottom Navigation & Active File Bar
   'nav.code': 'Code',
@@ -202,6 +206,8 @@ export const de: TranslationDictionary = {
   'customizer.exportStlTitle': 'Angepasstes Modell als STL exportieren (F7)',
   'customizer.stl': 'STL',
   'customizer.reRender': 'Neu Rendern',
+  'customizer.resetAll': 'Zurücksetzen',
+  'customizer.resetAllTitle': 'Alle Parameter auf Standardwerte zurücksetzen',
   'customizer.profiles': 'Profile',
   'customizer.loadedFromTitle': 'Geladen aus: {path}',
   'customizer.importJsonTitle': 'JSON-Profile importieren',
@@ -221,6 +227,8 @@ export const de: TranslationDictionary = {
   'customizer.collapseAll': 'Alle schließen',
   'customizer.loadingParams': 'Lese OpenSCAD Customizer-Parameter ein...',
   'customizer.noParamsTitle': 'Keine anpassbaren Parameter gefunden.',
+  'customizer.noParamsCustomizerMode':
+    'Dieses Modell enthält keine anpassbaren Parameter. Du kannst es direkt als STL oder 3MF exportieren.',
   'customizer.noParamsHintBefore': 'Füge Variablen wie',
   'customizer.noParamsHintOr': 'oder',
   'customizer.noParamsHintAfter': 'hinzu.',
@@ -772,6 +780,13 @@ export const de: TranslationDictionary = {
   'share.otherViews': 'Weitere Ansichten:',
   'share.viewCodeOnly': 'Nur Code',
   'share.view3dOnly': 'Nur 3D',
+  'share.customizerModeToggle': 'Customizer-Modus (nur Anpassen & Exportieren)',
+  'share.customizerModeDesc':
+    'Blendet Code-Editor, Projektverwaltung und Konto-Abfragen aus — ideal z. B. für Printables-Links.',
+  'share.customizerModePrivateGitHubWarn':
+    'Hinweis: Im Customizer-Modus werden keine GitHub-Tokens abgefragt. Private Repositories können dort nicht ohne Wechsel in den Vollmodus geöffnet werden.',
+  'share.customizerModeDriveWarn':
+    'Hinweis: Im Customizer-Modus wird keine Google-Anmeldung abgefragt. Der Drive-Ordner muss öffentlich freigegeben und ein öffentlicher API-Key hinterlegt sein.',
   'share.startPresetLabel': 'Start-Profil aus {path} (optional)',
   'share.defaultPresetOption': 'Standard (Design Defaults)',
   'share.readyLinkTitle': 'Fertiger WebSCAD-Link',
@@ -795,6 +810,7 @@ export const de: TranslationDictionary = {
   'conflict.resolveButton': 'Konflikte lösen',
 
   // App.tsx toasts, alerts, overlays & banners
+  'app.docTitleCustomizer': '{name} — WebSCAD Customizer',
   'app.docTitleShared': '{name} (Geteilt) — WebSCAD',
   'app.docTitleDirty': '● {name} (nicht gepusht) — WebSCAD',
   'app.docTitleNormal': '{name} — WebSCAD',
@@ -922,10 +938,23 @@ export const de: TranslationDictionary = {
   'app.missingLibraryLabel': 'Fehlende Bibliothek:',
   'app.missingLibraryMore': '+{count} weitere',
   'app.downloadFromWeb': 'Aus Web laden',
+  'app.downloadFromWebExternal': 'Aus Web laden (extern)',
+  'app.downloadFromWebExternalTitle':
+    'Lädt die benötigte öffentliche OpenSCAD-Bibliothek erst nach Klick extern von jsDelivr / GitHub',
   'app.manageLibraries': 'Verwalten',
   'app.sharedOverlayLoading': 'Öffne geteiltes Projekt…',
   'app.sharedOverlayAuth': 'Zugriff / Anmeldung erforderlich',
   'app.sharedOverlayError': 'Geteilter Link konnte nicht geladen werden',
+  'app.customizerOverlayLoading': 'Lade 3D-Modell…',
+  'app.customizerOverlayUnavailable': 'Modell nicht öffentlich erreichbar',
+  'app.customizerOverlayError': 'Modell konnte nicht geladen werden',
+  'app.customizerAuthGitHub':
+    'Dieses GitHub-Repository ist privat oder wurde nicht gefunden. Im Customizer-Modus werden keine Zugangsdaten abgefragt.',
+  'app.customizerAuthDrive':
+    'Dieser Google-Drive-Link ist im Customizer-Modus nicht ohne Anmeldung erreichbar (nicht öffentlich freigegeben oder kein öffentlicher API-Key konfiguriert).',
+  'app.switchToFullMode': 'In den Vollmodus wechseln',
+  'app.customizerRenderError':
+    'Das Modell konnte mit den aktuellen Werten nicht berechnet werden.',
   'app.sharedDriveLabel': 'Google Drive: {id}',
   'app.signInGoogleAndOpen': 'Mit Google anmelden & öffnen',
   'app.enterGitHubToken': 'GitHub-Token hinterlegen',

@@ -1,5 +1,11 @@
 import JSZip from 'jszip';
-import { GitHubApiAdapter, GitHubApiError, GitHubAuthError, githubClient } from './githubClient';
+import {
+  GitHubApiAdapter,
+  GitHubApiError,
+  GitHubAuthError,
+  GitHubRepoInfo,
+  githubClient
+} from './githubClient';
 import {
   DriveApiAdapter,
   DriveApiError,
@@ -114,12 +120,9 @@ async function loadSharedFromGitHub(
   onProgress?: (stage: string, done?: number, total?: number) => void
 ): Promise<LoadedSharedProject> {
   onProgress?.(t('sharedLoader.stageRepoInfo'));
-  let repoInfo;
-  try {
-    repoInfo = await api.getRepo(target.owner.trim(), target.repo.trim());
-  } catch (err) {
+  const mapRepoAuthError = (err: unknown): unknown => {
     if (err instanceof GitHubAuthError) {
-      throw new SharedLoadAuthRequiredError(
+      return new SharedLoadAuthRequiredError(
         'github',
         api.isSignedIn() ? 'forbidden_or_private' : 'missing_auth',
         err.message
@@ -127,17 +130,33 @@ async function loadSharedFromGitHub(
     }
     if (err instanceof GitHubApiError && (err.status === 403 || err.status === 404)) {
       if (err.rateLimitRemaining === 0) {
-        throw err;
+        return err;
       }
       if (!api.isSignedIn()) {
-        throw new SharedLoadAuthRequiredError(
+        return new SharedLoadAuthRequiredError(
           'github',
           'forbidden_or_private',
           t('shared.authReason.githubForbidden')
         );
       }
     }
-    throw err;
+    return err;
+  };
+
+  let repoInfo: GitHubRepoInfo;
+  try {
+    repoInfo = await api.getRepo(target.owner.trim(), target.repo.trim());
+  } catch (err) {
+    // If an expired stored PAT triggered 401 and githubClient cleared it, retry once anonymously for public repos
+    if (err instanceof GitHubAuthError && err.status === 401 && !api.isSignedIn()) {
+      try {
+        repoInfo = await api.getRepo(target.owner.trim(), target.repo.trim());
+      } catch (anonErr) {
+        throw mapRepoAuthError(anonErr);
+      }
+    } else {
+      throw mapRepoAuthError(err);
+    }
   }
 
   const ref = (target.ref || repoInfo.defaultBranch || 'main').trim();

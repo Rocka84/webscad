@@ -100,6 +100,10 @@ export const fr: TranslationDictionary = {
   'header.preview': 'Aperçu',
   'header.renderTitle': 'Rendu complet (F6) – $preview=false, prêt à exporter',
   'header.render': 'Rendu',
+  'header.customizerModeBadge': 'Customizer',
+  'header.export': 'Exporter',
+  'header.fullMode': 'Mode complet',
+  'header.fullModeTitle': 'Passer en mode complet (avec éditeur de code et gestion de projets)',
 
   // Bottom Navigation & Active File Bar
   'nav.code': 'Code',
@@ -202,6 +206,8 @@ export const fr: TranslationDictionary = {
   'customizer.exportStlTitle': 'Exporter le modèle personnalisé en STL (F7)',
   'customizer.stl': 'STL',
   'customizer.reRender': 'Recalculer',
+  'customizer.resetAll': 'Réinitialiser',
+  'customizer.resetAllTitle': 'Réinitialiser tous les paramètres par défaut',
   'customizer.profiles': 'Profils',
   'customizer.loadedFromTitle': 'Chargé depuis : {path}',
   'customizer.importJsonTitle': 'Importer des profils JSON',
@@ -221,6 +227,8 @@ export const fr: TranslationDictionary = {
   'customizer.collapseAll': 'Tout fermer',
   'customizer.loadingParams': 'Lecture des paramètres OpenSCAD Customizer...',
   'customizer.noParamsTitle': 'Aucun paramètre personnalisable trouvé.',
+  'customizer.noParamsCustomizerMode':
+    'Ce modèle ne contient aucun paramètre personnalisable. Vous pouvez l’exporter directement en STL ou 3MF.',
   'customizer.noParamsHintBefore': 'Ajoutez des variables comme',
   'customizer.noParamsHintOr': 'ou',
   'customizer.noParamsHintAfter': '.',
@@ -773,6 +781,13 @@ export const fr: TranslationDictionary = {
   'share.otherViews': 'Autres vues :',
   'share.viewCodeOnly': 'Code seul',
   'share.view3dOnly': '3D seule',
+  'share.customizerModeToggle': 'Mode Customizer (personnaliser et exporter uniquement)',
+  'share.customizerModeDesc':
+    'Masque l’éditeur de code, la gestion de projets et les demandes de connexion — idéal pour les liens Printables.',
+  'share.customizerModePrivateGitHubWarn':
+    'Remarque : le mode Customizer ne demande jamais de jeton GitHub. Les dépôts privés ne peuvent pas y être ouverts sans passer en mode complet.',
+  'share.customizerModeDriveWarn':
+    'Remarque : le mode Customizer ne demande pas de connexion Google. Le dossier Drive doit être public avec une clé API Drive publique configurée.',
   'share.startPresetLabel': 'Profil initial depuis {path} (optionnel)',
   'share.defaultPresetOption': 'Par défaut (Design Defaults)',
   'share.readyLinkTitle': 'Lien WebSCAD prêt',
@@ -796,6 +811,7 @@ export const fr: TranslationDictionary = {
   'conflict.resolveButton': 'Résoudre les conflits',
 
   // App.tsx
+  'app.docTitleCustomizer': '{name} — WebSCAD Customizer',
   'app.docTitleShared': '{name} (Partagé) — WebSCAD',
   'app.docTitleDirty': '● {name} (non poussé) — WebSCAD',
   'app.docTitleNormal': '{name} — WebSCAD',
@@ -924,10 +940,23 @@ export const fr: TranslationDictionary = {
   'app.missingLibraryLabel': 'Bibliothèque manquante :',
   'app.missingLibraryMore': '+{count} de plus',
   'app.downloadFromWeb': 'Charger depuis le web',
+  'app.downloadFromWebExternal': 'Charger depuis le web (externe)',
+  'app.downloadFromWebExternalTitle':
+    'Télécharge explicitement la bibliothèque OpenSCAD publique requise depuis jsDelivr / GitHub',
   'app.manageLibraries': 'Gérer',
   'app.sharedOverlayLoading': 'Ouverture du projet partagé…',
   'app.sharedOverlayAuth': 'Accès / connexion requis',
   'app.sharedOverlayError': 'Impossible de charger le lien partagé',
+  'app.customizerOverlayLoading': 'Chargement du modèle 3D…',
+  'app.customizerOverlayUnavailable': 'Modèle non accessible publiquement',
+  'app.customizerOverlayError': 'Impossible de charger le modèle',
+  'app.customizerAuthGitHub':
+    'Ce dépôt GitHub est privé ou introuvable. Le mode Customizer ne demande aucun jeton de connexion.',
+  'app.customizerAuthDrive':
+    'Ce lien Google Drive n’est pas accessible sans connexion en mode Customizer (non public ou aucune clé API publique configurée).',
+  'app.switchToFullMode': 'Passer en mode complet',
+  'app.customizerRenderError':
+    'Impossible de générer le modèle avec les paramètres actuels.',
   'app.sharedDriveLabel': 'Google Drive : {id}',
   'app.signInGoogleAndOpen': 'Se connecter avec Google et ouvrir',
   'app.enterGitHubToken': 'Saisir un jeton GitHub',

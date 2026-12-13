@@ -18,7 +18,8 @@ import {
   CheckCircle2,
   ArrowDown,
   Link2,
-  Settings
+  Settings,
+  Code2
 } from 'lucide-react';
 import { GitHubIcon } from './GitHubIcon';
 import { LanguageSwitcher } from './LanguageSwitcher';
@@ -61,6 +62,8 @@ interface HeaderProps {
   onShare: () => void;
   onOpenShareLink?: () => void;
   isSharedSession?: boolean;
+  isCustomizerMode?: boolean;
+  onSwitchToFullMode?: () => void;
   toggleConsole: () => void;
   hasErrors: boolean;
   hasWarnings?: boolean;
@@ -97,6 +100,8 @@ export const Header: React.FC<HeaderProps> = ({
   onShare,
   onOpenShareLink,
   isSharedSession = false,
+  isCustomizerMode = false,
+  onSwitchToFullMode,
   toggleConsole,
   hasErrors,
   hasWarnings,
@@ -188,117 +193,151 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 bg-slate-900 border-b border-slate-800 shrink-0 select-none">
       {/* Left: Sidebar Toggle, Brand & Active Project Switcher */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          title={isSidebarOpen ? t('header.hideExplorer') : t('header.showExplorer')}
-          className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 shrink-0 border ${
-            isSidebarOpen
-              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700/60'
-          }`}
-        >
-          <PanelLeft className="w-4 h-4" />
-        </button>
+        {!isCustomizerMode && (
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            title={isSidebarOpen ? t('header.hideExplorer') : t('header.showExplorer')}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 shrink-0 border ${
+              isSidebarOpen
+                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700/60'
+            }`}
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+        )}
 
         <img
           src={getThemeIconUrl(theme)}
           alt="WebSCAD"
           title="WebSCAD"
           draggable={false}
-          className="hidden sm:block w-9 h-9 rounded-xl object-cover ring-1 ring-slate-700/70 shadow-md shrink-0 select-none"
+          className={`${
+            isCustomizerMode ? 'w-8 h-8 sm:w-9 sm:h-9' : 'hidden sm:block w-9 h-9'
+          } rounded-xl object-cover ring-1 ring-slate-700/70 shadow-md shrink-0 select-none`}
         />
 
-        <div className="flex flex-col min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={onOpenProjectsHub}
-            title={t('header.switchProjectTitle')}
-            className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-slate-800/80 text-left min-w-0 max-w-full transition-colors group"
-          >
-            {isSharedSession ? (
-              <Share2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            ) : isGDrive ? (
-              <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            ) : isGitHub ? (
-              <GitHubIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            ) : (
-              <HardDrive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            )}
-            <span className="text-xs sm:text-sm font-semibold text-slate-100 group-hover:text-amber-200 truncate">
-              {activeProjectMeta?.name || 'WebSCAD'}
-            </span>
-            {projectFilesCount > 1 && (
-              <span className="hidden md:inline text-[10px] font-mono text-slate-400 bg-slate-800 px-1.5 py-0.2 rounded shrink-0">
-                {projectFilesCount}
+        {isCustomizerMode ? (
+          <div className="flex flex-col min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 px-1.5 py-0.5 min-w-0 max-w-full">
+              <span className="text-xs sm:text-sm font-semibold text-slate-100 truncate">
+                {activeProjectMeta?.name || 'WebSCAD'}
               </span>
-            )}
-            <ChevronDown className="w-3 h-3 text-slate-500 group-hover:text-slate-300 shrink-0" />
-          </button>
+              <span className="hidden md:inline text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                {t('header.customizerModeBadge')}
+              </span>
+            </div>
 
-          <div className="flex items-center gap-1.5 px-1.5 min-w-0">
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                isWasmReady ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
-              }`}
-            />
-            <span className="text-[10px] text-slate-400 font-mono truncate">
-              {isRendering
-                ? t('header.calculating')
-                : durationMs !== undefined
-                ? `${durationMs}ms (${lastRenderMode === 'preview' ? 'F5' : 'F6'})`
-                : isWasmReady
-                ? t('header.wasmReady')
-                : t('header.loading')}
-            </span>
-            {isSharedSession && (
-              <>
-                <span className="text-slate-600 text-[10px]">•</span>
-                <span className="text-[10px] font-mono truncate text-cyan-300">
-                  {t('header.sharedPreview')}
-                </span>
-              </>
-            )}
-            {isGDrive && (
-              <>
-                <span className="text-slate-600 text-[10px]">•</span>
-                <span
-                  className={`text-[10px] font-mono truncate ${
-                    syncStatus === 'conflict' || syncStatus === 'error'
-                      ? 'text-red-400'
-                      : syncStatus === 'dirty' || syncStatus === 'syncing'
-                      ? 'text-amber-300'
-                      : 'text-cyan-300'
-                  }`}
-                >
-                  {syncStatus === 'syncing'
-                    ? t('header.driveSyncing')
-                    : syncStatus === 'dirty'
-                    ? t('header.driveDirty')
-                    : syncStatus === 'conflict'
-                    ? t('header.driveConflict')
-                    : syncStatus === 'error'
-                    ? t('header.driveError')
-                    : t('header.driveSynced')}
-                </span>
-              </>
-            )}
-            {isGitHub && (
-              <>
-                <span className="text-slate-600 text-[10px]">•</span>
-                <span className={`text-[10px] font-mono truncate ${gitStatusColor}`}>
-                  {ghBranch} • {gitStatusLabel}
-                </span>
-              </>
-            )}
+            <div className="flex items-center gap-1.5 px-1.5 min-w-0">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isWasmReady ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                }`}
+              />
+              <span className="text-[10px] text-slate-400 font-mono truncate">
+                {isRendering
+                  ? t('header.calculating')
+                  : durationMs !== undefined
+                  ? `${durationMs}ms`
+                  : isWasmReady
+                  ? t('header.wasmReady')
+                  : t('header.loading')}
+              </span>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex flex-col min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={onOpenProjectsHub}
+              title={t('header.switchProjectTitle')}
+              className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-slate-800/80 text-left min-w-0 max-w-full transition-colors group"
+            >
+              {isSharedSession ? (
+                <Share2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              ) : isGDrive ? (
+                <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              ) : isGitHub ? (
+                <GitHubIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <HardDrive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              )}
+              <span className="text-xs sm:text-sm font-semibold text-slate-100 group-hover:text-amber-200 truncate">
+                {activeProjectMeta?.name || 'WebSCAD'}
+              </span>
+              {projectFilesCount > 1 && (
+                <span className="hidden md:inline text-[10px] font-mono text-slate-400 bg-slate-800 px-1.5 py-0.2 rounded shrink-0">
+                  {projectFilesCount}
+                </span>
+              )}
+              <ChevronDown className="w-3 h-3 text-slate-500 group-hover:text-slate-300 shrink-0" />
+            </button>
+
+            <div className="flex items-center gap-1.5 px-1.5 min-w-0">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isWasmReady ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                }`}
+              />
+              <span className="text-[10px] text-slate-400 font-mono truncate">
+                {isRendering
+                  ? t('header.calculating')
+                  : durationMs !== undefined
+                  ? `${durationMs}ms (${lastRenderMode === 'preview' ? 'F5' : 'F6'})`
+                  : isWasmReady
+                  ? t('header.wasmReady')
+                  : t('header.loading')}
+              </span>
+              {isSharedSession && (
+                <>
+                  <span className="text-slate-600 text-[10px]">•</span>
+                  <span className="text-[10px] font-mono truncate text-cyan-300">
+                    {t('header.sharedPreview')}
+                  </span>
+                </>
+              )}
+              {isGDrive && (
+                <>
+                  <span className="text-slate-600 text-[10px]">•</span>
+                  <span
+                    className={`text-[10px] font-mono truncate ${
+                      syncStatus === 'conflict' || syncStatus === 'error'
+                        ? 'text-red-400'
+                        : syncStatus === 'dirty' || syncStatus === 'syncing'
+                        ? 'text-amber-300'
+                        : 'text-cyan-300'
+                    }`}
+                  >
+                    {syncStatus === 'syncing'
+                      ? t('header.driveSyncing')
+                      : syncStatus === 'dirty'
+                      ? t('header.driveDirty')
+                      : syncStatus === 'conflict'
+                      ? t('header.driveConflict')
+                      : syncStatus === 'error'
+                      ? t('header.driveError')
+                      : t('header.driveSynced')}
+                  </span>
+                </>
+              )}
+              {isGitHub && (
+                <>
+                  <span className="text-slate-600 text-[10px]">•</span>
+                  <span className={`text-[10px] font-mono truncate ${gitStatusColor}`}>
+                    {ghBranch} • {gitStatusLabel}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Right: Primary IDE Actions */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         {/* Manual GitHub Sync / Commit / Push Button */}
-        {isGitHub && onOpenGitHubSync && (
+        {!isCustomizerMode && isGitHub && onOpenGitHubSync && (
           <button
             type="button"
             onClick={onOpenGitHubSync}
@@ -343,7 +382,7 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {/* Manual Drive Sync Button (only when active project is in Google Drive) */}
-        {isGDrive && (
+        {!isCustomizerMode && isGDrive && (
           <button
             type="button"
             onClick={onSyncNow}
@@ -375,56 +414,81 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {/* Projects Hub */}
-        <button
-          type="button"
-          onClick={onOpenProjectsHub}
-          title={
-            otherUnsyncedGitHubCount > 0
-              ? t('header.projectsHubUnsyncedTitle', { count: otherUnsyncedGitHubCount })
-              : t('header.projectsHubTitle')
-          }
-          className="w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95 transition-all relative flex items-center justify-center gap-1.5 text-xs font-medium"
-        >
-          <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="hidden md:inline">{t('header.projects')}</span>
-          {otherUnsyncedGitHubCount > 0 && (
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
-          )}
-        </button>
+        {!isCustomizerMode && (
+          <button
+            type="button"
+            onClick={onOpenProjectsHub}
+            title={
+              otherUnsyncedGitHubCount > 0
+                ? t('header.projectsHubUnsyncedTitle', { count: otherUnsyncedGitHubCount })
+                : t('header.projectsHubTitle')
+            }
+            className="w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95 transition-all relative flex items-center justify-center gap-1.5 text-xs font-medium"
+          >
+            <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="hidden md:inline">{t('header.projects')}</span>
+            {otherUnsyncedGitHubCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
+            )}
+          </button>
+        )}
 
         {/* Console / Log Drawer */}
-        <button
-          type="button"
-          onClick={toggleConsole}
-          title={t('header.consoleTitle')}
-          className={`w-9 h-9 rounded-xl transition-all active:scale-95 relative flex items-center justify-center ${
-            hasErrors
-              ? 'bg-red-500/20 text-red-400 border border-red-500/40'
-              : hasWarnings
-              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          <Terminal className="w-4 h-4" />
-          {hasErrors && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500" />}
-          {!hasErrors && hasWarnings && (
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
-          )}
-        </button>
+        {!isCustomizerMode && (
+          <button
+            type="button"
+            onClick={toggleConsole}
+            title={t('header.consoleTitle')}
+            className={`w-9 h-9 rounded-xl transition-all active:scale-95 relative flex items-center justify-center ${
+              hasErrors
+                ? 'bg-red-500/20 text-red-400 border border-red-500/40'
+                : hasWarnings
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            <Terminal className="w-4 h-4" />
+            {hasErrors && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500" />}
+            {!hasErrors && hasWarnings && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
+            )}
+          </button>
+        )}
 
         {/* Export & Share */}
         <div className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setShowSettingsMenu(false);
-              setShowExportMenu((prev) => !prev);
-            }}
-            title={t('header.exportTitle')}
-            className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all flex items-center justify-center"
-          >
-            <Download className="w-4 h-4" />
-          </button>
+          {isCustomizerMode ? (
+            <button
+              type="button"
+              disabled={isRendering || !isWasmReady}
+              onClick={() => {
+                setShowSettingsMenu(false);
+                setShowExportMenu((prev) => !prev);
+              }}
+              title={t('header.exportTitle')}
+              className={`h-9 px-2.5 sm:px-3 rounded-xl font-bold text-xs shadow-md transition-all active:scale-95 flex items-center gap-1.5 ${
+                isRendering || !isWasmReady
+                  ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/25'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('header.export')}</span>
+              <ChevronDown className="w-3 h-3 opacity-80 shrink-0" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettingsMenu(false);
+                setShowExportMenu((prev) => !prev);
+              }}
+              title={t('header.exportTitle')}
+              className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95 transition-all flex items-center justify-center"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          )}
 
           {showExportMenu && (
             <>
@@ -433,21 +497,25 @@ export const Header: React.FC<HeaderProps> = ({
                 className="fixed inset-0 z-40"
               />
               <div className="absolute right-0 mt-2 w-56 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 z-50 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportProjectZip();
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2.5 hover:bg-slate-800 text-amber-300 flex items-center justify-between font-semibold"
-                >
-                  <span className="flex items-center gap-2">
-                    <Archive className="w-3.5 h-3.5" />
-                    <span>{t('header.exportZip')}</span>
-                  </span>
-                  <span className="text-[10px] text-amber-400/80 font-mono">{t('header.exportZipBadge')}</span>
-                </button>
-                <div className="h-[1px] bg-slate-800 my-1" />
+                {!isCustomizerMode && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onExportProjectZip();
+                        setShowExportMenu(false);
+                      }}
+                      className="w-full text-left px-3 py-2.5 hover:bg-slate-800 text-amber-300 flex items-center justify-between font-semibold"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>{t('header.exportZip')}</span>
+                      </span>
+                      <span className="text-[10px] text-amber-400/80 font-mono">{t('header.exportZipBadge')}</span>
+                    </button>
+                    <div className="h-[1px] bg-slate-800 my-1" />
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -470,21 +538,23 @@ export const Header: React.FC<HeaderProps> = ({
                   <span>{t('header.export3mf')}</span>
                   <span className="text-[10px] text-cyan-400 font-mono">{t('header.export3mfBadge')}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportSCAD();
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
-                >
-                  <span>{t('header.exportScad')}</span>
-                  <span className="text-[10px] text-slate-400 font-mono">{t('header.exportScadBadge')}</span>
-                </button>
-                {(onOpenShareLink || canShareStlFiles) && (
+                {!isCustomizerMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExportSCAD();
+                      setShowExportMenu(false);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between"
+                  >
+                    <span>{t('header.exportScad')}</span>
+                    <span className="text-[10px] text-slate-400 font-mono">{t('header.exportScadBadge')}</span>
+                  </button>
+                )}
+                {((!isCustomizerMode && onOpenShareLink) || canShareStlFiles) && (
                   <div className="h-[1px] bg-slate-800 my-1" />
                 )}
-                {onOpenShareLink && (
+                {!isCustomizerMode && onOpenShareLink && (
                   <button
                     type="button"
                     onClick={() => {
@@ -542,73 +612,77 @@ export const Header: React.FC<HeaderProps> = ({
                 className="fixed inset-0 z-40"
               />
               <div className="absolute right-0 mt-2 w-60 sm:w-64 max-h-[calc(var(--app-height,100dvh)-4.5rem)] overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-50 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSettingsMenu(false);
-                    onOpenDriveSettings();
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
-                >
-                  <span className="flex items-center gap-2 shrink-0">
-                    <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    <span>{t('common.googleDrive')}</span>
-                  </span>
-                  {driveAuth?.isSignedIn ? (
-                    <span className="flex items-center gap-1.5 min-w-0 justify-end text-[10px] text-cyan-300">
-                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
-                      <span className="truncate">
-                        {driveAuth.user?.email || t('header.settingsConnected')}
+                {!isCustomizerMode && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettingsMenu(false);
+                        onOpenDriveSettings();
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-2 shrink-0">
+                        <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span>{t('common.googleDrive')}</span>
                       </span>
-                    </span>
-                  ) : (
-                    <span className="text-[10px] text-slate-500 shrink-0">
-                      {t('header.settingsNotConnected')}
-                    </span>
-                  )}
-                </button>
+                      {driveAuth?.isSignedIn ? (
+                        <span className="flex items-center gap-1.5 min-w-0 justify-end text-[10px] text-cyan-300">
+                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                          <span className="truncate">
+                            {driveAuth.user?.email || t('header.settingsConnected')}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-500 shrink-0">
+                          {t('header.settingsNotConnected')}
+                        </span>
+                      )}
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSettingsMenu(false);
-                    onOpenGitHubSettings();
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
-                >
-                  <span className="flex items-center gap-2 shrink-0">
-                    <GitHubIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>{t('common.github')}</span>
-                  </span>
-                  {githubAuth?.isSignedIn ? (
-                    <span className="flex items-center gap-1.5 min-w-0 justify-end text-[10px] text-emerald-300">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                      <span className="truncate">
-                        {githubAuth.user?.login
-                          ? `@${githubAuth.user.login}`
-                          : t('header.settingsConnected')}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettingsMenu(false);
+                        onOpenGitHubSettings();
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-2 shrink-0">
+                        <GitHubIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>{t('common.github')}</span>
                       </span>
-                    </span>
-                  ) : (
-                    <span className="text-[10px] text-slate-500 shrink-0">
-                      {t('header.settingsNotConnected')}
-                    </span>
-                  )}
-                </button>
+                      {githubAuth?.isSignedIn ? (
+                        <span className="flex items-center gap-1.5 min-w-0 justify-end text-[10px] text-emerald-300">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                          <span className="truncate">
+                            {githubAuth.user?.login
+                              ? `@${githubAuth.user.login}`
+                              : t('header.settingsConnected')}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-500 shrink-0">
+                          {t('header.settingsNotConnected')}
+                        </span>
+                      )}
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSettingsMenu(false);
-                    onOpenLibraries();
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center gap-2"
-                >
-                  <BookOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                  <span className="truncate">{t('header.settingsLibraries')}</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettingsMenu(false);
+                        onOpenLibraries();
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 flex items-center gap-2"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span className="truncate">{t('header.settingsLibraries')}</span>
+                    </button>
 
-                <div className="h-[1px] bg-slate-800 my-1.5" />
+                    <div className="h-[1px] bg-slate-800 my-1.5" />
+                  </>
+                )}
 
                 <ThemeSwitcher onSelect={() => setShowSettingsMenu(false)} />
 
@@ -623,39 +697,56 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {/* Preview (F5) Button */}
-        <button
-          type="button"
-          onClick={onPreview}
-          disabled={isRendering || !isWasmReady}
-          title={t('header.previewTitle')}
-          className={`flex items-center gap-1.5 h-9 px-2 sm:px-2.5 rounded-xl font-medium text-xs transition-all active:scale-95 border ${
-            isRendering || !isWasmReady
-              ? 'bg-slate-800 text-slate-500 border-transparent cursor-not-allowed'
-              : lastRenderMode === 'preview'
-              ? 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border-cyan-500/40'
-              : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-slate-700/60'
-          }`}
-        >
-          <Eye className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">{t('header.preview')}</span>
-        </button>
+        {/* Subtle Switch to Full Mode button */}
+        {isCustomizerMode && onSwitchToFullMode && (
+          <button
+            type="button"
+            onClick={onSwitchToFullMode}
+            title={t('header.fullModeTitle')}
+            aria-label={t('header.fullModeTitle')}
+            className="h-9 px-2 sm:px-2.5 rounded-xl bg-transparent hover:bg-slate-800/80 text-slate-400 hover:text-slate-200 border border-slate-800/90 hover:border-slate-700 text-[11px] font-medium flex items-center gap-1.5 transition-colors active:scale-95 shrink-0"
+          >
+            <Code2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">{t('header.fullMode')}</span>
+          </button>
+        )}
 
-        {/* Full Render (F6) Button */}
-        <button
-          type="button"
-          onClick={onRender}
-          disabled={isRendering || !isWasmReady}
-          title={t('header.renderTitle')}
-          className={`flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
-            isRendering || !isWasmReady
-              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-              : 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-amber-500/25'
-          }`}
-        >
-          <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-          <span className="hidden sm:inline">{t('header.render')}</span>
-        </button>
+        {/* Preview (F5) & Full Render (F6) Buttons */}
+        {!isCustomizerMode && (
+          <>
+            <button
+              type="button"
+              onClick={onPreview}
+              disabled={isRendering || !isWasmReady}
+              title={t('header.previewTitle')}
+              className={`flex items-center gap-1.5 h-9 px-2 sm:px-2.5 rounded-xl font-medium text-xs transition-all active:scale-95 border ${
+                isRendering || !isWasmReady
+                  ? 'bg-slate-800 text-slate-500 border-transparent cursor-not-allowed'
+                  : lastRenderMode === 'preview'
+                  ? 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border-cyan-500/40'
+                  : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-slate-700/60'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t('header.preview')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onRender}
+              disabled={isRendering || !isWasmReady}
+              title={t('header.renderTitle')}
+              className={`flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-xl font-medium text-xs shadow-md transition-all active:scale-95 ${
+                isRendering || !isWasmReady
+                  ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-amber-500/25'
+              }`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+              <span className="hidden sm:inline">{t('header.render')}</span>
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

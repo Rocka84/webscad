@@ -81,6 +81,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<ModalTab>('project');
   const [selectedView, setSelectedView] = useState<ShareViewMode>('customizer');
+  const [isCustomizerOnlyMode, setIsCustomizerOnlyMode] = useState(false);
   const [selectedFile, setSelectedFile] = useState('');
   const [selectedPreset, setSelectedPreset] = useState('');
   const [refMode, setRefMode] = useState<'branch' | 'commit'>('branch');
@@ -133,7 +134,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     setActiveTab(hasProjectSource ? 'project' : 'manual');
 
     if (sharedTargetFallback) {
-      setSelectedView(sharedTargetFallback.view);
+      const fallbackCustomizerOnly = sharedTargetFallback.mode === 'customizer';
+      setIsCustomizerOnlyMode(fallbackCustomizerOnly);
+      setSelectedView(fallbackCustomizerOnly ? 'customizer' : sharedTargetFallback.view);
       setSelectedFile(
         initialFilePath ||
           sharedTargetFallback.file ||
@@ -143,6 +146,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       );
       setSelectedPreset(sharedTargetFallback.preset || '');
     } else {
+      setIsCustomizerOnlyMode(false);
       setSelectedView('customizer');
       setSelectedFile(initialFilePath || project?.activeFilePath || scadFiles[0] || '');
       setSelectedPreset('');
@@ -209,6 +213,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
   // Build ShareTarget for current configuration
   const shareTarget: ShareTarget | null = useMemo(() => {
+    const effectiveView: ShareViewMode = isCustomizerOnlyMode ? 'customizer' : selectedView;
+    const modePatch = isCustomizerOnlyMode ? { mode: 'customizer' as const } : {};
+
     if (activeTab === 'manual') {
       if (manualSource === 'github') {
         if (!parsedManualGitHub) return null;
@@ -222,7 +229,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           ...(resolvedRef ? { ref: resolvedRef } : {}),
           ...(resolvedSub ? { subPath: resolvedSub } : {}),
           ...(resolvedFile ? { file: resolvedFile } : {}),
-          view: selectedView
+          view: effectiveView,
+          ...modePatch
         };
       }
 
@@ -232,7 +240,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         source: 'gdrive',
         driveId: parsedManualDrive.id,
         ...(resolvedFile ? { file: resolvedFile } : {}),
-        view: selectedView
+        view: effectiveView,
+        ...modePatch
       };
     }
 
@@ -252,7 +261,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           ...(sharedTargetFallback.ref ? { ref: sharedTargetFallback.ref } : {}),
           ...(sharedTargetFallback.subPath ? { subPath: sharedTargetFallback.subPath } : {}),
           ...(cleanFile ? { file: cleanFile } : {}),
-          view: selectedView,
+          view: effectiveView,
+          ...modePatch,
           ...(validProjectPreset ? { preset: validProjectPreset } : {}),
           ...(sharedTargetFallback.name ? { name: sharedTargetFallback.name } : {})
         };
@@ -261,7 +271,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         source: 'gdrive',
         driveId: sharedTargetFallback.driveId,
         ...(cleanFile ? { file: cleanFile } : {}),
-        view: selectedView,
+        view: effectiveView,
+        ...modePatch,
         ...(validProjectPreset ? { preset: validProjectPreset } : {}),
         ...(sharedTargetFallback.name ? { name: sharedTargetFallback.name } : {})
       };
@@ -281,7 +292,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         ...(chosenRef ? { ref: chosenRef } : {}),
         ...(gh.subPath ? { subPath: gh.subPath } : {}),
         ...(cleanFile ? { file: cleanFile } : {}),
-        view: selectedView,
+        view: effectiveView,
+        ...modePatch,
         ...(validProjectPreset ? { preset: validProjectPreset } : {})
       };
     }
@@ -292,7 +304,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         source: 'gdrive',
         driveId: project.driveFolderId,
         ...(cleanFile ? { file: cleanFile } : {}),
-        view: selectedView,
+        view: effectiveView,
+        ...modePatch,
         ...(validProjectPreset ? { preset: validProjectPreset } : {})
       };
     }
@@ -307,6 +320,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     manualSubPath,
     manualFile,
     selectedView,
+    isCustomizerOnlyMode,
     selectedFile,
     selectedPreset,
     projectFiles,
@@ -430,7 +444,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       await navigator.share({
         title: t('share.nativeTitle', { name: project?.name || t('share.nativeTitleFallback') }),
         text:
-          selectedView === 'customizer'
+          selectedView === 'customizer' || isCustomizerOnlyMode
             ? t('share.nativeTextCustomizer')
             : t('share.nativeTextDefault'),
         url: generatedUrl
@@ -923,7 +937,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               )}
 
               {/* Start View Mode */}
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <div className="text-[11px] font-semibold text-slate-200">{t('share.startViewLabel')}</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
@@ -941,7 +955,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setSelectedView('editor')}
+                    onClick={() => {
+                      setSelectedView('editor');
+                      setIsCustomizerOnlyMode(false);
+                    }}
                     className={`px-3 py-2.5 rounded-xl border text-left transition-all flex items-center gap-2 font-semibold text-xs ${
                       selectedView === 'editor'
                         ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-200'
@@ -958,7 +975,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <span className="text-slate-500">{t('share.otherViews')}</span>
                   <button
                     type="button"
-                    onClick={() => setSelectedView('code')}
+                    onClick={() => {
+                      setSelectedView('code');
+                      setIsCustomizerOnlyMode(false);
+                    }}
                     className={`px-2 py-0.5 rounded-lg border transition-colors ${
                       selectedView === 'code'
                         ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200 font-semibold'
@@ -969,7 +989,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedView('3d')}
+                    onClick={() => {
+                      setSelectedView('3d');
+                      setIsCustomizerOnlyMode(false);
+                    }}
                     className={`px-2 py-0.5 rounded-lg border transition-colors flex items-center gap-1 ${
                       selectedView === '3d'
                         ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200 font-semibold'
@@ -980,6 +1003,69 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     <span>{t('share.view3dOnly')}</span>
                   </button>
                 </div>
+
+                {/* Customizer Mode Toggle (focuses UI on customize & export only) */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isCustomizerOnlyMode}
+                  onClick={() =>
+                    setIsCustomizerOnlyMode((prev) => {
+                      const next = !prev;
+                      if (next) setSelectedView('customizer');
+                      return next;
+                    })
+                  }
+                  className={`w-full p-3 rounded-xl border text-left transition-all flex items-start justify-between gap-3 ${
+                    isCustomizerOnlyMode
+                      ? 'bg-amber-500/12 border-amber-500/45 text-slate-100'
+                      : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:bg-slate-800/70'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <Sliders
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isCustomizerOnlyMode ? 'text-amber-400' : 'text-slate-400'
+                        }`}
+                      />
+                      <span>{t('share.customizerModeToggle')}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-snug">
+                      {t('share.customizerModeDesc')}
+                    </p>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className={`w-8 h-4.5 rounded-full p-0.5 transition-colors flex items-center shrink-0 mt-0.5 ${
+                      isCustomizerOnlyMode ? 'bg-amber-400 justify-end' : 'bg-slate-700 justify-start'
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-slate-950 shadow-sm block" />
+                  </span>
+                </button>
+
+                {isCustomizerOnlyMode &&
+                  activeTab === 'project' &&
+                  isProjectGitHub &&
+                  githubDisplayMeta?.isPrivate && (
+                    <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-[11px] text-amber-200 flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span className="leading-snug">
+                        {t('share.customizerModePrivateGitHubWarn')}
+                      </span>
+                    </div>
+                  )}
+
+                {isCustomizerOnlyMode &&
+                  activeTab === 'project' &&
+                  isProjectDrive &&
+                  (!hasDriveApiKey || (driveShareStatus && !driveShareStatus.isPublicAnyone)) && (
+                    <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-[11px] text-amber-200 flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span className="leading-snug">{t('share.customizerModeDriveWarn')}</span>
+                    </div>
+                  )}
               </div>
 
               {/* Optional Customizer Preset */}

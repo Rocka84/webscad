@@ -89,9 +89,12 @@ import {
   resolveModelExportBaseName
 } from './services/projectExport';
 import {
+  AppMode,
   ShareTarget,
+  parseAppModeFromSearch,
   parseShareLinkFromSearch,
   shareViewToAppView,
+  stripAppModeFromUrl,
   stripShareParamsFromUrl
 } from './services/shareLinks';
 import {
@@ -154,7 +157,19 @@ interface QueuedRender {
 export function App() {
   const { t, tPlural, locale } = useI18n();
   const { isKeyboardOpen } = useMobileViewport();
-  const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [appMode, setAppMode] = useState<AppMode>(() =>
+    typeof window !== 'undefined' ? parseAppModeFromSearch(window.location.search) : 'full'
+  );
+  const isCustomizerMode = appMode === 'customizer';
+  const isCustomizerModeRef = useRef(isCustomizerMode);
+  isCustomizerModeRef.current = isCustomizerMode;
+
+  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+    typeof window !== 'undefined' && parseAppModeFromSearch(window.location.search) === 'customizer'
+      ? 'customizer'
+      : 'split'
+  );
+  const effectiveViewMode: ViewMode = isCustomizerMode ? 'customizer' : viewMode;
   const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('stacked');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
 
@@ -211,6 +226,7 @@ export function App() {
     initialTarget?: 'browser' | 'gdrive';
   } | null>(null);
   const [dismissedReadOnlyBannerId, setDismissedReadOnlyBannerId] = useState<string | null>(null);
+  const [dismissedCustomizerError, setDismissedCustomizerError] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -476,7 +492,9 @@ export function App() {
     (errMsg: string, errStderr: string, errStdout: string) => {
       setStderr(errStderr || errMsg);
       if (errStdout) setStdout(errStdout);
-      setIsConsoleOpen(true);
+      if (!isCustomizerModeRef.current) {
+        setIsConsoleOpen(true);
+      }
       checkMissingInclude([errStderr, errMsg].filter(Boolean).join('\n'));
     },
     [checkMissingInclude]
@@ -561,6 +579,7 @@ export function App() {
 
       clearCustomizerRenderTimer();
       setHasUnrenderedParamChanges(false);
+      setDismissedCustomizerError(false);
 
       if (isRenderingRef.current) {
         pendingRenderRef.current = {
@@ -632,7 +651,9 @@ export function App() {
         if (err && typeof err === 'object' && 'stdout' in err && typeof err.stdout === 'string') {
           setStdout(err.stdout);
         }
-        setIsConsoleOpen(true);
+        if (!isCustomizerModeRef.current) {
+          setIsConsoleOpen(true);
+        }
         checkMissingInclude([errStderr, errMsg].filter(Boolean).join('\n'));
       } finally {
         isRenderingRef.current = false;
@@ -859,6 +880,7 @@ export function App() {
 
   // Silently preload GIS when Drive was previously connected so 1-click reconnect stays synchronous
   useEffect(() => {
+    if (isCustomizerMode) return;
     const shouldPreload =
       !driveAuth.isSignedIn &&
       Boolean(driveConfig.rootFolderId || driveConfig.lastUserEmail || driveAuthExpiredNotice) &&
@@ -867,7 +889,13 @@ export function App() {
     if (shouldPreload && !googleDriveClient.isGisLoaded()) {
       googleDriveClient.preloadGis().catch(() => {});
     }
-  }, [driveAuth.isSignedIn, driveConfig.rootFolderId, driveConfig.lastUserEmail, driveAuthExpiredNotice]);
+  }, [
+    isCustomizerMode,
+    driveAuth.isSignedIn,
+    driveConfig.rootFolderId,
+    driveConfig.lastUserEmail,
+    driveAuthExpiredNotice
+  ]);
 
   // Keep Google Drive auth & config synchronized across tabs and window focus
   useEffect(() => {
@@ -886,6 +914,8 @@ export function App() {
       if (nextAuth.isSignedIn) {
         setDriveAuthExpiredNotice(false);
       } else if (
+        !isCustomizerMode &&
+        !sharedSessionRef.current &&
         activeProjectMeta?.storageType === 'gdrive' &&
         (driveConfig.lastUserEmail || driveConfig.rootFolderId)
       ) {
@@ -931,13 +961,15 @@ export function App() {
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [activeProjectMeta?.storageType, driveConfig.lastUserEmail, driveConfig.rootFolderId]);
+  }, [isCustomizerMode, activeProjectMeta?.storageType, driveConfig.lastUserEmail, driveConfig.rootFolderId]);
 
   // Warn user & allow blocking window close whenever ANY GitHub project has uncommitted/unpushed work
-  // (Skipped during ephemeral shared-link preview sessions so guest tabs close cleanly)
+  // (Skipped during ephemeral shared-link preview sessions and Customizer Mode so guest tabs close cleanly)
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (sharedSessionRef.current || !hasAnyUnsyncedGitHubRef.current) return;
+      if (isCustomizerModeRef.current || sharedSessionRef.current || !hasAnyUnsyncedGitHubRef.current) {
+        return;
+      }
       void flushPendingFileSaveRef.current();
       e.preventDefault();
       e.returnValue = '';
@@ -946,19 +978,24 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
-  // Update document title to highlight shared previews or unsynced GitHub projects
+  // Update document title to highlight Customizer Mode, shared previews, or unsynced GitHub projects
   useEffect(() => {
-    if (sharedSession) {
+    if (isCustomizerMode) {
+      document.title = t('app.docTitleCustomizer', {
+        name: sharedSession ? sharedSession.displayName : projectDisplayName
+      });
+    } else if (sharedSession) {
       document.title = t('app.docTitleShared', { name: sharedSession.displayName });
     } else if (hasAnyUnsyncedGitHub) {
       document.title = t('app.docTitleDirty', { name: projectDisplayName });
     } else {
       document.title = t('app.docTitleNormal', { name: projectDisplayName });
     }
-  }, [sharedSession, hasAnyUnsyncedGitHub, projectDisplayName, t]);
+  }, [isCustomizerMode, sharedSession, hasAnyUnsyncedGitHub, projectDisplayName, t]);
 
   // Preload GIS whenever the shared-link auth screen requires Google Drive sign-in
   useEffect(() => {
+    if (isCustomizerMode) return;
     const needsDriveGis =
       sharedLoadState?.status === 'auth-required' &&
       sharedLoadState.target.source === 'gdrive' &&
@@ -967,10 +1004,11 @@ export function App() {
     if (needsDriveGis && !googleDriveClient.isGisLoaded()) {
       googleDriveClient.preloadGis().catch(() => {});
     }
-  }, [sharedLoadState]);
+  }, [isCustomizerMode, sharedLoadState]);
 
   // Keep activeGitHubState synchronized with active GitHub project & perform rate-limited read-only status check
   useEffect(() => {
+    if (isCustomizerMode) return;
     let cancelled = false;
     const meta = activeProjectMeta;
     if (!meta || meta.storageType !== 'github') {
@@ -1012,7 +1050,7 @@ export function App() {
       cancelled = true;
       window.removeEventListener('focus', onFocusCheck);
     };
-  }, [activeProjectMeta?.id, activeProjectMeta?.storageType]);
+  }, [isCustomizerMode, activeProjectMeta?.id, activeProjectMeta?.storageType]);
 
   const handleQuickReconnectDrive = () => {
     const cfg = googleDriveClient.getConfig();
@@ -1080,6 +1118,23 @@ export function App() {
     }
   }, []);
 
+  const handleSwitchToFullMode = useCallback(() => {
+    setAppMode('full');
+    setDismissedCustomizerError(false);
+    setSharedSession((prev) =>
+      prev ? { ...prev, target: { ...prev.target, mode: undefined } } : null
+    );
+    setSharedLoadState((prev) =>
+      prev ? { ...prev, target: { ...prev.target, mode: undefined } } : null
+    );
+    if (typeof window !== 'undefined') {
+      const cleaned = stripAppModeFromUrl();
+      if (cleaned !== window.location.href) {
+        window.history.replaceState(null, '', cleaned);
+      }
+    }
+  }, []);
+
   const activateLoadedSharedProject = useCallback(
     (loaded: LoadedSharedProject, libsOverride?: Record<string, string>) => {
       const now = Date.now();
@@ -1096,9 +1151,10 @@ export function App() {
         syncStatus: 'local'
       };
 
-      const targetView = shareViewToAppView(loaded.target.view);
+      const targetView =
+        loaded.target.mode === 'customizer' ? 'customizer' : shareViewToAppView(loaded.target.view);
       setViewMode(targetView);
-      if (loaded.target.view === 'customizer') {
+      if (targetView === 'customizer') {
         setIsSidebarOpen(false);
       }
 
@@ -1145,9 +1201,10 @@ export function App() {
   const startLoadingShareTarget = useCallback(
     async (target: ShareTarget, libsOverride?: Record<string, string>) => {
       animationPauseRef.current();
-      const targetView = shareViewToAppView(target.view);
+      const targetView =
+        target.mode === 'customizer' ? 'customizer' : shareViewToAppView(target.view);
       setViewMode(targetView);
-      if (target.view === 'customizer') {
+      if (targetView === 'customizer') {
         setIsSidebarOpen(false);
       }
 
@@ -1220,6 +1277,8 @@ export function App() {
         setInstalledFonts(fonts);
         openscadService.setFonts(fonts);
 
+        const initialAppMode =
+          typeof window !== 'undefined' ? parseAppModeFromSearch(window.location.search) : 'full';
         const initialShareTarget =
           typeof window !== 'undefined'
             ? parseShareLinkFromSearch(window.location.search)
@@ -1245,6 +1304,7 @@ export function App() {
         if (
           typeof window !== 'undefined' &&
           window.innerWidth >= 1024 &&
+          initialAppMode !== 'customizer' &&
           initialShareTarget?.view !== 'customizer'
         ) {
           setIsSidebarOpen(savedSidebarOpen !== 'false');
@@ -1337,42 +1397,44 @@ export function App() {
             isSameProject ? savedParamValues : null
           );
 
-          // Non-blocking background Drive discovery & sync if signed in
-          const cfg = googleDriveClient.getConfig();
-          if (googleDriveClient.isSignedIn() && cfg.rootFolderId && navigator.onLine) {
-            projectRepository
-              .listAllProjects({ discoverDrive: true })
-              .then((discovered) => setProjectsList(discovered))
-              .catch(() => {});
-            if (loaded.meta.storageType === 'gdrive') {
+          // Non-blocking background Drive discovery & sync if signed in (disabled in Customizer Mode)
+          if (initialAppMode !== 'customizer') {
+            const cfg = googleDriveClient.getConfig();
+            if (googleDriveClient.isSignedIn() && cfg.rootFolderId && navigator.onLine) {
               projectRepository
-                .syncDriveProject(loaded.meta.id)
-                .then((res) => {
-                  if (res.meta.id === activeProjectIdRef.current) {
-                    setActiveProjectMeta(res.meta);
-                    if (res.conflicts.length > 0) {
-                      setSyncConflicts({
-                        projectId: res.meta.id,
-                        projectName: res.meta.name,
-                        items: res.conflicts
-                      });
-                    } else if (res.pulledCount > 0 || res.deletedLocalCount > 0) {
-                      setProjectFiles(res.files);
-                      const nextPath =
-                        res.files[res.meta.activeFilePath] !== undefined
-                          ? res.meta.activeFilePath
-                          : pickDefaultScadPath(res.files);
-                      if (nextPath && res.files[nextPath] !== undefined) {
-                        setActiveFilePath(nextPath);
-                        setCode(fileContentToString(res.files[nextPath]));
+                .listAllProjects({ discoverDrive: true })
+                .then((discovered) => setProjectsList(discovered))
+                .catch(() => {});
+              if (loaded.meta.storageType === 'gdrive') {
+                projectRepository
+                  .syncDriveProject(loaded.meta.id)
+                  .then((res) => {
+                    if (res.meta.id === activeProjectIdRef.current) {
+                      setActiveProjectMeta(res.meta);
+                      if (res.conflicts.length > 0) {
+                        setSyncConflicts({
+                          projectId: res.meta.id,
+                          projectName: res.meta.name,
+                          items: res.conflicts
+                        });
+                      } else if (res.pulledCount > 0 || res.deletedLocalCount > 0) {
+                        setProjectFiles(res.files);
+                        const nextPath =
+                          res.files[res.meta.activeFilePath] !== undefined
+                            ? res.meta.activeFilePath
+                            : pickDefaultScadPath(res.files);
+                        if (nextPath && res.files[nextPath] !== undefined) {
+                          setActiveFilePath(nextPath);
+                          setCode(fileContentToString(res.files[nextPath]));
+                        }
                       }
                     }
-                  }
-                })
-                .catch(() => {});
+                  })
+                  .catch(() => {});
+              }
+            } else if (loaded.meta.storageType === 'gdrive' && !googleDriveClient.isSignedIn()) {
+              setDriveAuthExpiredNotice(true);
             }
-          } else if (loaded.meta.storageType === 'gdrive' && !googleDriveClient.isSignedIn()) {
-            setDriveAuthExpiredNotice(true);
           }
         }
       } catch (e) {
@@ -1385,9 +1447,9 @@ export function App() {
   }, [applyActivatedProject]);
 
   // Persist workspace metadata to LocalStorage once initialization completed
-  // (Skipped while previewing a shared link so user's saved session stays untouched)
+  // (Skipped while previewing a shared link or in Customizer Mode so user's saved session stays untouched)
   useEffect(() => {
-    if (!isStorageReady || sharedSession) return;
+    if (!isStorageReady || sharedSession || isCustomizerMode) return;
     try {
       localStorage.setItem('webscad_current_code', code);
       localStorage.setItem('webscad_current_name', projectDisplayName);
@@ -1422,7 +1484,8 @@ export function App() {
     activeProjectId,
     splitOrientation,
     isSidebarOpen,
-    sharedSession
+    sharedSession,
+    isCustomizerMode
   ]);
 
   // Persist Customizer Auto-Render preference (including shared-link sessions)
@@ -1439,6 +1502,7 @@ export function App() {
   useEffect(() => {
     clearCustomizerRenderTimer();
     setHasUnrenderedParamChanges(false);
+    setDismissedCustomizerError(false);
   }, [activeProjectId, activeFilePath, clearCustomizerRenderTimer]);
 
   useEffect(() => () => clearCustomizerRenderTimer(), [clearCustomizerRenderTimer]);
@@ -1454,6 +1518,7 @@ export function App() {
   // Reconnect auto-sync listener
   useEffect(() => {
     const handleOnline = () => {
+      if (isCustomizerModeRef.current) return;
       const meta = activeProjectMetaRef.current;
       if (
         meta &&
@@ -1549,7 +1614,7 @@ export function App() {
         );
         setCompanionJsonPath(targetJsonPath);
         setProjectFiles((prev) => ({ ...prev, [targetJsonPath]: jsonStr }));
-        if (activeProjectId && !sharedSessionRef.current) {
+        if (activeProjectId && !sharedSessionRef.current && !isCustomizerModeRef.current) {
           projectRepository
             .saveFile(activeProjectId, targetJsonPath, jsonStr)
             .then((updatedMeta) => {
@@ -3313,6 +3378,7 @@ export function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        if (isCustomizerModeRef.current) return;
         flushPendingFileSave().then(() => {
           const meta = activeProjectMetaRef.current;
           if (meta?.storageType === 'gdrive' && googleDriveClient.isSignedIn() && navigator.onLine) {
@@ -3325,6 +3391,7 @@ export function App() {
         });
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
         e.preventDefault();
+        if (isCustomizerModeRef.current) return;
         setIsProjectsHubOpen(true);
       } else if (e.key === 'F5' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
         e.preventDefault();
@@ -3560,6 +3627,19 @@ export function App() {
     }
   };
 
+  const hasResolvableMissingInclude = missingIncludes.some(
+    (p) => libraryResolver.getDownloadUrl(p) !== null
+  );
+  const firstCustomizerErrorLine = useMemo(() => {
+    if (!isCustomizerMode || !hasErrors || !stderr) return '';
+    return (
+      stderr
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => /^(ERROR|syntax error|parse error)/i.test(line)) || ''
+    );
+  }, [isCustomizerMode, hasErrors, stderr]);
+
   const renderActiveFileBar = () => (
     <button
       type="button"
@@ -3582,66 +3662,82 @@ export function App() {
   return (
     <div
       className="flex flex-col h-full w-full bg-slate-950 text-slate-100 select-none overflow-hidden relative"
-      onDragOver={(e) => {
-        e.preventDefault();
-        setIsDraggingOver(true);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-          setIsDraggingOver(false);
-        }
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        setIsDraggingOver(false);
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          handleDropFiles(e.dataTransfer.files);
-        }
-      }}
+      onDragOver={
+        isCustomizerMode
+          ? undefined
+          : (e) => {
+              e.preventDefault();
+              setIsDraggingOver(true);
+            }
+      }
+      onDragLeave={
+        isCustomizerMode
+          ? undefined
+          : (e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setIsDraggingOver(false);
+              }
+            }
+      }
+      onDrop={
+        isCustomizerMode
+          ? undefined
+          : (e) => {
+              e.preventDefault();
+              setIsDraggingOver(false);
+              if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                handleDropFiles(e.dataTransfer.files);
+              }
+            }
+      }
     >
-      {/* Hidden Input: add files into the currently active project */}
-      <input
-        ref={addFilesInputRef}
-        type="file"
-        accept=".scad,.json,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.txt,.ttf,.otf,.ttc,text/plain"
-        multiple
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            handleAddFilesToActiveProject(e.target.files);
-          }
-          e.target.value = '';
-        }}
-        className="hidden"
-      />
+      {!isCustomizerMode && (
+        <>
+          {/* Hidden Input: add files into the currently active project */}
+          <input
+            ref={addFilesInputRef}
+            type="file"
+            accept=".scad,.json,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.txt,.ttf,.otf,.ttc,text/plain"
+            multiple
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                handleAddFilesToActiveProject(e.target.files);
+              }
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
 
-      {/* Hidden Input: import .scad / .zip / assets as a new project */}
-      <input
-        ref={newProjectFileInputRef}
-        type="file"
-        accept=".scad,.json,.zip,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.ttf,.otf,.ttc,application/zip,text/plain"
-        multiple
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            importFilesAsNewProject(e.target.files, importTargetStorageRef.current);
-          }
-          e.target.value = '';
-        }}
-        className="hidden"
-      />
+          {/* Hidden Input: import .scad / .zip / assets as a new project */}
+          <input
+            ref={newProjectFileInputRef}
+            type="file"
+            accept=".scad,.json,.zip,.stl,.3mf,.svg,.dxf,.off,.amf,.obj,.png,.ttf,.otf,.ttc,application/zip,text/plain"
+            multiple
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                importFilesAsNewProject(e.target.files, importTargetStorageRef.current);
+              }
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
 
-      {/* Hidden Input: import folder as a new project */}
-      <input
-        ref={newProjectFolderInputRef}
-        type="file"
-        {...({ webkitdirectory: '', directory: '', multiple: true } as React.InputHTMLAttributes<HTMLInputElement>)}
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            importFilesAsNewProject(e.target.files, importTargetStorageRef.current);
-          }
-          e.target.value = '';
-        }}
-        className="hidden"
-      />
+          {/* Hidden Input: import folder as a new project */}
+          <input
+            ref={newProjectFolderInputRef}
+            type="file"
+            {...({ webkitdirectory: '', directory: '', multiple: true } as React.InputHTMLAttributes<HTMLInputElement>)}
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                importFilesAsNewProject(e.target.files, importTargetStorageRef.current);
+              }
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+        </>
+      )}
 
       {/* Toast Notification */}
       {toastMessage && (
@@ -3660,7 +3756,7 @@ export function App() {
       )}
 
       {/* Drag & Drop Overlay */}
-      {isDraggingOver && (
+      {!isCustomizerMode && isDraggingOver && (
         <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-sm border-2 border-dashed border-amber-400 flex flex-col items-center justify-center gap-3 p-6 pointer-events-none">
           <UploadCloud className="w-16 h-16 text-amber-400 animate-bounce" />
           <div className="text-lg font-bold text-slate-100">
@@ -3726,6 +3822,8 @@ export function App() {
         onShare={handleShare}
         onOpenShareLink={() => void handleOpenShareActiveProject()}
         isSharedSession={Boolean(sharedSession)}
+        isCustomizerMode={isCustomizerMode}
+        onSwitchToFullMode={handleSwitchToFullMode}
         toggleConsole={() => setIsConsoleOpen(!isConsoleOpen)}
         hasErrors={hasErrors}
         hasWarnings={hasWarnings}
@@ -3733,7 +3831,7 @@ export function App() {
       />
 
       {/* Shared Link Preview Banner */}
-      {sharedSession && (
+      {!isCustomizerMode && sharedSession && (
         <div className="bg-cyan-500/15 border-b border-cyan-500/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
           <div className="flex items-center gap-2 min-w-0">
             {sharedSession.target.source === 'github' ? (
@@ -3815,7 +3913,7 @@ export function App() {
       )}
 
       {/* Google Drive Session Expired Banner */}
-      {driveAuthExpiredNotice && (
+      {!isCustomizerMode && driveAuthExpiredNotice && (
         <div className="bg-cyan-500/15 border-b border-cyan-500/30 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
           <div className="flex items-center gap-2 min-w-0">
             <Cloud className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -3845,7 +3943,7 @@ export function App() {
       )}
 
       {/* Read-Only GitHub Repository Recovery Banner */}
-      {showGitHubReadOnlyBanner && activeProjectMeta?.github && (
+      {!isCustomizerMode && showGitHubReadOnlyBanner && activeProjectMeta?.github && (
         <div className="bg-amber-500/15 border-b border-amber-500/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -3923,8 +4021,8 @@ export function App() {
         </div>
       )}
 
-      {/* Missing Include / Library Banner */}
-      {missingIncludes.length > 0 && (
+      {/* Missing Include / Library Banner (strict opt-in download on user click) */}
+      {missingIncludes.length > 0 && (!isCustomizerMode || hasResolvableMissingInclude) && (
         <div className="bg-amber-500/15 border-b border-amber-500/30 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -3942,12 +4040,13 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {missingIncludes.some((p) => libraryResolver.getDownloadUrl(p) !== null) && (
+            {hasResolvableMissingInclude && (
               <button
                 type="button"
                 onClick={handleDownloadMissingInclude}
                 disabled={isResolvingInclude}
-                className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1 shadow-sm active:scale-95 transition-all text-[11px] max-w-[190px]"
+                title={isCustomizerMode ? t('app.downloadFromWebExternalTitle') : undefined}
+                className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1 shadow-sm active:scale-95 transition-all text-[11px] max-w-[210px]"
               >
                 {isResolvingInclude ? (
                   <Loader2 className="w-3 h-3 animate-spin shrink-0" />
@@ -3957,17 +4056,21 @@ export function App() {
                 <span className="truncate">
                   {isResolvingInclude && resolveProgressText
                     ? resolveProgressText
+                    : isCustomizerMode
+                    ? t('app.downloadFromWebExternal')
                     : t('app.downloadFromWeb')}
                 </span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setIsLibrariesOpen(true)}
-              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px]"
-            >
-              {t('app.manageLibraries')}
-            </button>
+            {!isCustomizerMode && (
+              <button
+                type="button"
+                onClick={() => setIsLibrariesOpen(true)}
+                className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px]"
+              >
+                {t('app.manageLibraries')}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setMissingIncludes([])}
@@ -3979,58 +4082,85 @@ export function App() {
         </div>
       )}
 
+      {/* Compact Render Error Banner in Customizer Mode */}
+      {isCustomizerMode && hasErrors && !dismissedCustomizerError && !sharedLoadState && (
+        <div className="bg-rose-500/15 border-b border-rose-500/30 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs shrink-0 backdrop-blur-md">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <div className="text-rose-200 truncate flex items-center gap-2 min-w-0">
+              <span className="shrink-0 font-medium">{t('app.customizerRenderError')}</span>
+              {firstCustomizerErrorLine && (
+                <code className="hidden sm:inline font-mono text-[11px] text-rose-300/90 bg-rose-500/15 px-1.5 py-0.5 rounded truncate">
+                  {firstCustomizerErrorLine}
+                </code>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissedCustomizerError(true)}
+            title={t('app.dismissNoticeTitle')}
+            className="p-1 hover:bg-slate-800 text-slate-400 rounded shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* IDE Workspace Container: Stable Sidebar + Main order prevents Viewport3D/CodeEditor remounts */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        <ProjectSidebar
-          isOpen={isSidebarOpen}
-          onClose={() => setIsSidebarOpen(false)}
-          projectMeta={activeProjectMeta}
-          projectFiles={projectFiles}
-          activeFilePath={activeFilePath}
-          isSyncing={isSyncing || isGitHubBusy}
-          gitWorkingDiff={activeGitWorkingDiff}
-          gitUnpushedCount={activeGitUnpushedCount}
-          onSelectFile={handleSelectProjectFile}
-          onImportPresetFile={handleImportPresetFile}
-          onInsertImportSnippet={handleInsertImportSnippet}
-          onCreateFile={handleCreateFileInProject}
-          onRenameFile={handleRenameFileInProject}
-          onDeleteFile={handleDeleteFileInProject}
-          onDownloadFile={(relPath) => {
-            const content = projectFiles[relPath];
-            if (content !== undefined) exportSingleFile(relPath, content);
-          }}
-          onAddFilesClick={() => addFilesInputRef.current?.click()}
-          onSyncNow={() => handleSyncProject(activeProjectId)}
-          onMoveProject={() => {
-            if (activeProjectMeta) {
-              setMoveTargetProject({
-                project: { ...activeProjectMeta, isRemoteOnly: false }
-              });
-            }
-          }}
-          onOpenGitHubSync={() => setIsGitHubSyncOpen(true)}
-          onLinkGitHub={() => {
-            if (activeProjectMeta) {
-              setGithubRepoModal({
-                mode: 'link',
-                project: { ...activeProjectMeta, isRemoteOnly: false }
-              });
-            }
-          }}
-          onRestoreGitFile={(relPath) => {
-            if (activeProjectId) {
-              void handleDiscardGitHubPaths(activeProjectId, [relPath]);
-            }
-          }}
-          isSharedSession={Boolean(sharedSession)}
-          onShareProject={() => void handleOpenShareActiveProject()}
-          onShareFile={(relPath) => void handleOpenShareActiveProject(relPath)}
-        />
+        {!isCustomizerMode && (
+          <ProjectSidebar
+            isOpen={isSidebarOpen}
+            onClose={() => setIsSidebarOpen(false)}
+            projectMeta={activeProjectMeta}
+            projectFiles={projectFiles}
+            activeFilePath={activeFilePath}
+            isSyncing={isSyncing || isGitHubBusy}
+            gitWorkingDiff={activeGitWorkingDiff}
+            gitUnpushedCount={activeGitUnpushedCount}
+            onSelectFile={handleSelectProjectFile}
+            onImportPresetFile={handleImportPresetFile}
+            onInsertImportSnippet={handleInsertImportSnippet}
+            onCreateFile={handleCreateFileInProject}
+            onRenameFile={handleRenameFileInProject}
+            onDeleteFile={handleDeleteFileInProject}
+            onDownloadFile={(relPath) => {
+              const content = projectFiles[relPath];
+              if (content !== undefined) exportSingleFile(relPath, content);
+            }}
+            onAddFilesClick={() => addFilesInputRef.current?.click()}
+            onSyncNow={() => handleSyncProject(activeProjectId)}
+            onMoveProject={() => {
+              if (activeProjectMeta) {
+                setMoveTargetProject({
+                  project: { ...activeProjectMeta, isRemoteOnly: false }
+                });
+              }
+            }}
+            onOpenGitHubSync={() => setIsGitHubSyncOpen(true)}
+            onLinkGitHub={() => {
+              if (activeProjectMeta) {
+                setGithubRepoModal({
+                  mode: 'link',
+                  project: { ...activeProjectMeta, isRemoteOnly: false }
+                });
+              }
+            }}
+            onRestoreGitFile={(relPath) => {
+              if (activeProjectId) {
+                void handleDiscardGitHubPaths(activeProjectId, [relPath]);
+              }
+            }}
+            isSharedSession={Boolean(sharedSession)}
+            onShareProject={() => void handleOpenShareActiveProject()}
+            onShareFile={(relPath) => void handleOpenShareActiveProject(relPath)}
+          />
+        )}
 
         {/* Main Editor & Viewport Area */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0 relative overflow-hidden">
-          {(viewMode === 'split' || viewMode === 'customizer') && (
+          {(effectiveViewMode === 'split' || effectiveViewMode === 'customizer') && (
             <div
               className={`flex h-full w-full ${
                 splitOrientation === 'side-by-side' ? 'flex-row-reverse' : 'flex-col'
@@ -4055,7 +4185,11 @@ export function App() {
                   isAnimating={animation.isPlaying}
                   isAnimationOpen={animation.isOpen}
                   hasAnimationHint={hasAnimationHint}
-                  onToggleAnimation={handleToggleAnimation}
+                  onToggleAnimation={
+                    !isCustomizerMode || hasAnimationHint || animation.isOpen
+                      ? handleToggleAnimation
+                      : undefined
+                  }
                   splitOrientation={splitOrientation}
                   onToggleSplitOrientation={() =>
                     setSplitOrientation((prev) => (prev === 'stacked' ? 'side-by-side' : 'stacked'))
@@ -4073,9 +4207,9 @@ export function App() {
                     : 'h-[55%] w-full'
                 }`}
               >
-                {renderActiveFileBar()}
+                {!isCustomizerMode && renderActiveFileBar()}
                 <div className="flex-1 min-h-0 relative">
-                  {viewMode === 'split' ? (
+                  {effectiveViewMode === 'split' ? (
                     <CodeEditor
                       code={code}
                       onChange={handleCodeChange}
@@ -4110,6 +4244,7 @@ export function App() {
                       onActiveProfileChange={setActiveProfile}
                       activeParamValues={activeParamValues}
                       onActiveParamValuesChange={handleActiveParamValuesChange}
+                      isCustomizerMode={isCustomizerMode}
                     />
                   )}
                 </div>
@@ -4117,7 +4252,7 @@ export function App() {
             </div>
           )}
 
-          {viewMode === 'code' && (
+          {effectiveViewMode === 'code' && (
             <div className="h-full w-full flex flex-col min-h-0">
               {renderActiveFileBar()}
               <div className="flex-1 min-h-0 relative">
@@ -4132,7 +4267,7 @@ export function App() {
             </div>
           )}
 
-          {viewMode === '3d' && (
+          {effectiveViewMode === '3d' && (
             <div className="h-full w-full">
               <Viewport3D
                 ref={viewportRef}
@@ -4182,24 +4317,26 @@ export function App() {
       )}
 
       {/* Bottom Console Drawer */}
-      <ConsoleDrawer
-        isOpen={isConsoleOpen}
-        onClose={() => setIsConsoleOpen(false)}
-        stdout={stdout}
-        stderr={stderr}
-        onClear={() => {
-          setStdout('');
-          setStderr('');
-        }}
-        durationMs={durationMs}
-        hasRemoteUrls={hasRemoteUrls}
-        onReloadRemoteUrls={() => {
-          openscadService.clearRemoteUrlCache();
-          renderedStlCacheKeyRef.current = '';
-          showToast(translate('app.toastReloadingUrls'));
-          handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
-        }}
-      />
+      {!isCustomizerMode && (
+        <ConsoleDrawer
+          isOpen={isConsoleOpen}
+          onClose={() => setIsConsoleOpen(false)}
+          stdout={stdout}
+          stderr={stderr}
+          onClear={() => {
+            setStdout('');
+            setStderr('');
+          }}
+          durationMs={durationMs}
+          hasRemoteUrls={hasRemoteUrls}
+          onReloadRemoteUrls={() => {
+            openscadService.clearRemoteUrlCache();
+            renderedStlCacheKeyRef.current = '';
+            showToast(translate('app.toastReloadingUrls'));
+            handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
+          }}
+        />
+      )}
 
       {/* Shared Link Loading / Auth / Error Overlay (z-40 stays strictly below z-50 settings modals) */}
       {sharedLoadState && (
@@ -4221,7 +4358,13 @@ export function App() {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-bold text-slate-100">
-                  {sharedLoadState.status === 'loading'
+                  {isCustomizerMode
+                    ? sharedLoadState.status === 'loading'
+                      ? t('app.customizerOverlayLoading')
+                      : sharedLoadState.status === 'auth-required'
+                      ? t('app.customizerOverlayUnavailable')
+                      : t('app.customizerOverlayError')
+                    : sharedLoadState.status === 'loading'
                     ? t('app.sharedOverlayLoading')
                     : sharedLoadState.status === 'auth-required'
                     ? t('app.sharedOverlayAuth')
@@ -4248,6 +4391,11 @@ export function App() {
               <div className="space-y-3">
                 <p className="text-slate-300 leading-relaxed bg-slate-950/70 border border-slate-800 rounded-xl p-3">
                   {(() => {
+                    if (isCustomizerMode) {
+                      return sharedLoadState.authError.source === 'github'
+                        ? t('app.customizerAuthGitHub')
+                        : t('app.customizerAuthDrive');
+                    }
                     const authErr = sharedLoadState.authError;
                     if (authErr.source === 'github') {
                       return authErr.reason === 'missing_auth'
@@ -4265,50 +4413,51 @@ export function App() {
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {sharedLoadState.target.source === 'gdrive' ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (
-                          !googleDriveClient.getEffectiveClientId() ||
-                          !checkOAuthOriginCompatibility().compatible ||
-                          !googleDriveClient.isGisLoaded()
-                        ) {
-                          setIsDriveSettingsOpen(true);
-                          return;
-                        }
-                        // Invoke GIS synchronously within tap gesture to preserve mobile user activation
-                        googleDriveClient
-                          .signIn({ interactive: true, forceAccountPicker: false })
-                          .then(async () => {
-                            setDriveConfig(googleDriveClient.getConfig());
-                            setDriveAuth(googleDriveClient.getAuthState());
-                            await startLoadingShareTarget(sharedLoadState.target);
-                          })
-                          .catch((err: unknown) => {
-                            showToast(
-                              err instanceof Error
-                                ? err.message
-                                : translate('app.googleSignInFailed')
-                            );
+                  {!isCustomizerMode &&
+                    (sharedLoadState.target.source === 'gdrive' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (
+                            !googleDriveClient.getEffectiveClientId() ||
+                            !checkOAuthOriginCompatibility().compatible ||
+                            !googleDriveClient.isGisLoaded()
+                          ) {
                             setIsDriveSettingsOpen(true);
-                          });
-                      }}
-                      className="h-9 px-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
-                    >
-                      <LogIn className="w-3.5 h-3.5" />
-                      <span>{t('app.signInGoogleAndOpen')}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setIsGitHubSettingsOpen(true)}
-                      className="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
-                    >
-                      <GitHubIcon className="w-3.5 h-3.5" />
-                      <span>{t('app.enterGitHubToken')}</span>
-                    </button>
-                  )}
+                            return;
+                          }
+                          // Invoke GIS synchronously within tap gesture to preserve mobile user activation
+                          googleDriveClient
+                            .signIn({ interactive: true, forceAccountPicker: false })
+                            .then(async () => {
+                              setDriveConfig(googleDriveClient.getConfig());
+                              setDriveAuth(googleDriveClient.getAuthState());
+                              await startLoadingShareTarget(sharedLoadState.target);
+                            })
+                            .catch((err: unknown) => {
+                              showToast(
+                                err instanceof Error
+                                  ? err.message
+                                  : translate('app.googleSignInFailed')
+                              );
+                              setIsDriveSettingsOpen(true);
+                            });
+                        }}
+                        className="h-9 px-3.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>{t('app.signInGoogleAndOpen')}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setIsGitHubSettingsOpen(true)}
+                        className="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center gap-1.5 transition-colors"
+                      >
+                        <GitHubIcon className="w-3.5 h-3.5" />
+                        <span>{t('app.enterGitHubToken')}</span>
+                      </button>
+                    ))}
 
                   <button
                     type="button"
@@ -4319,7 +4468,7 @@ export function App() {
                     <span>{t('common.retry')}</span>
                   </button>
 
-                  {sharedLoadState.target.source === 'gdrive' && (
+                  {!isCustomizerMode && sharedLoadState.target.source === 'gdrive' && (
                     <button
                       type="button"
                       onClick={() => setIsDriveSettingsOpen(true)}
@@ -4346,42 +4495,57 @@ export function App() {
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>{t('common.retry')}</span>
                   </button>
-                  {sharedLoadState.target.source === 'github' ? (
-                    <button
-                      type="button"
-                      onClick={() => setIsGitHubSettingsOpen(true)}
-                      className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
-                    >
-                      {t('app.githubSettings')}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setIsDriveSettingsOpen(true)}
-                      className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
-                    >
-                      {t('app.driveSettings')}
-                    </button>
-                  )}
+                  {!isCustomizerMode &&
+                    (sharedLoadState.target.source === 'github' ? (
+                      <button
+                        type="button"
+                        onClick={() => setIsGitHubSettingsOpen(true)}
+                        className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
+                      >
+                        {t('app.githubSettings')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setIsDriveSettingsOpen(true)}
+                        className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
+                      >
+                        {t('app.driveSettings')}
+                      </button>
+                    ))}
                 </div>
               </div>
             )}
 
-            <div className="pt-2 border-t border-slate-800 flex justify-end">
-              <button
-                type="button"
-                onClick={() => void exitSharedSession(true)}
-                className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
-              >
-                {t('app.continueWithoutLink')}
-              </button>
-            </div>
+            {isCustomizerMode ? (
+              sharedLoadState.status !== 'loading' && (
+                <div className="pt-2 border-t border-slate-800 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSwitchToFullMode}
+                    className="h-8 px-3 rounded-lg bg-transparent hover:bg-slate-800/80 text-slate-400 hover:text-slate-200 border border-slate-800 text-xs font-medium transition-colors"
+                  >
+                    {t('app.switchToFullMode')}
+                  </button>
+                </div>
+              )
+            ) : (
+              <div className="pt-2 border-t border-slate-800 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void exitSharedSession(true)}
+                  className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
+                >
+                  {t('app.continueWithoutLink')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* Mobile Bottom Navigation Bar */}
-      {!isKeyboardOpen && (
+      {!isCustomizerMode && !isKeyboardOpen && (
         <nav className="flex items-center justify-around bg-slate-900 border-t border-slate-800 py-1.5 px-2 shrink-0 pb-[max(0.5rem,var(--sab))]">
           <button
             type="button"
@@ -4469,295 +4633,300 @@ export function App() {
         </nav>
       )}
 
-      {/* Projects Hub Modal */}
-      <ProjectsHubModal
-        isOpen={isProjectsHubOpen}
-        onClose={() => setIsProjectsHubOpen(false)}
-        projects={projectsList}
-        activeProjectId={activeProjectId}
-        driveConfig={driveConfig}
-        driveAuth={driveAuth}
-        githubAuth={githubAuth}
-        isDiscoveringDrive={isDiscoveringDrive}
-        loadingProjectId={loadingProjectId}
-        transferMessage={hubTransferMessage}
-        onRefreshProjects={async () => {
-          await refreshProjectsList(true);
-        }}
-        onOpenProject={handleOpenProjectFromHub}
-        onCreateBlankProject={handleCreateBlankProject}
-        onCreateTemplateProject={handleCreateTemplateProject}
-        onImportFilesForNewProject={(targetStorage) => {
-          importTargetStorageRef.current = targetStorage;
-          newProjectFileInputRef.current?.click();
-        }}
-        onImportFolderForNewProject={(targetStorage) => {
-          importTargetStorageRef.current = targetStorage;
-          newProjectFolderInputRef.current?.click();
-        }}
-        onExportProjectZip={(item) => handleExportProjectZip(item)}
-        onOpenMoveModal={(item) => {
-          setIsProjectsHubOpen(false);
-          setMoveTargetProject({ project: item });
-        }}
-        onRenameProject={handleRenameProject}
-        onDuplicateProject={handleDuplicateProject}
-        onDeleteProject={handleDeleteProject}
-        onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
-        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
-        onOpenGitHubImport={() => setGithubRepoModal({ mode: 'import', project: null })}
-        onOpenGitHubLink={(item) => {
-          void handleOpenGitHubLinkForProject(item);
-        }}
-        onOpenGitHubSync={(item) => {
-          void handleOpenGitHubSyncForProject(item);
-        }}
-        onShareProject={(item) => {
-          void handleOpenShareForProject(item);
-        }}
-        onOpenLibraries={() => setIsLibrariesOpen(true)}
-      />
+      {/* Management, Cloud & Share Modals (disabled in Customizer Mode) */}
+      {!isCustomizerMode && (
+        <>
+          {/* Projects Hub Modal */}
+          <ProjectsHubModal
+            isOpen={isProjectsHubOpen}
+            onClose={() => setIsProjectsHubOpen(false)}
+            projects={projectsList}
+            activeProjectId={activeProjectId}
+            driveConfig={driveConfig}
+            driveAuth={driveAuth}
+            githubAuth={githubAuth}
+            isDiscoveringDrive={isDiscoveringDrive}
+            loadingProjectId={loadingProjectId}
+            transferMessage={hubTransferMessage}
+            onRefreshProjects={async () => {
+              await refreshProjectsList(true);
+            }}
+            onOpenProject={handleOpenProjectFromHub}
+            onCreateBlankProject={handleCreateBlankProject}
+            onCreateTemplateProject={handleCreateTemplateProject}
+            onImportFilesForNewProject={(targetStorage) => {
+              importTargetStorageRef.current = targetStorage;
+              newProjectFileInputRef.current?.click();
+            }}
+            onImportFolderForNewProject={(targetStorage) => {
+              importTargetStorageRef.current = targetStorage;
+              newProjectFolderInputRef.current?.click();
+            }}
+            onExportProjectZip={(item) => handleExportProjectZip(item)}
+            onOpenMoveModal={(item) => {
+              setIsProjectsHubOpen(false);
+              setMoveTargetProject({ project: item });
+            }}
+            onRenameProject={handleRenameProject}
+            onDuplicateProject={handleDuplicateProject}
+            onDeleteProject={handleDeleteProject}
+            onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
+            onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
+            onOpenGitHubImport={() => setGithubRepoModal({ mode: 'import', project: null })}
+            onOpenGitHubLink={(item) => {
+              void handleOpenGitHubLinkForProject(item);
+            }}
+            onOpenGitHubSync={(item) => {
+              void handleOpenGitHubSyncForProject(item);
+            }}
+            onShareProject={(item) => {
+              void handleOpenShareForProject(item);
+            }}
+            onOpenLibraries={() => setIsLibrariesOpen(true)}
+          />
 
-      {/* GitHub Settings (PAT) Modal */}
-      <GitHubSettingsModal
-        isOpen={isGitHubSettingsOpen}
-        onClose={() => setIsGitHubSettingsOpen(false)}
-        githubAuth={githubAuth}
-        onAuthChanged={(nextAuth) => {
-          setGithubAuth(nextAuth);
-          if (
-            nextAuth.isSignedIn &&
-            sharedLoadState?.status === 'auth-required' &&
-            sharedLoadState.target.source === 'github'
-          ) {
-            setIsGitHubSettingsOpen(false);
-            void startLoadingShareTarget(sharedLoadState.target);
-            return;
-          }
-          const curMeta = activeProjectMetaRef.current;
-          const curId = activeProjectIdRef.current;
-          if (curMeta?.storageType === 'github' && curId) {
-            if (!nextAuth.isSignedIn) {
-              const patched = {
-                ...curMeta,
-                github: curMeta.github ? { ...curMeta.github, canPush: false } : undefined
-              };
-              setActiveProjectMeta(patched);
-              void projectRepository.updateMeta(curId, { github: patched.github });
-            } else if (typeof navigator === 'undefined' || navigator.onLine) {
-              githubSyncService
-                .checkRemoteStatus(curId)
-                .then((updatedMeta) => {
-                  if (updatedMeta.id === activeProjectIdRef.current) {
-                    setActiveProjectMeta(updatedMeta);
-                  }
-                  return refreshProjectsList(false);
-                })
-                .catch(() => {});
+          {/* GitHub Settings (PAT) Modal */}
+          <GitHubSettingsModal
+            isOpen={isGitHubSettingsOpen}
+            onClose={() => setIsGitHubSettingsOpen(false)}
+            githubAuth={githubAuth}
+            onAuthChanged={(nextAuth) => {
+              setGithubAuth(nextAuth);
+              if (
+                nextAuth.isSignedIn &&
+                sharedLoadState?.status === 'auth-required' &&
+                sharedLoadState.target.source === 'github'
+              ) {
+                setIsGitHubSettingsOpen(false);
+                void startLoadingShareTarget(sharedLoadState.target);
+                return;
+              }
+              const curMeta = activeProjectMetaRef.current;
+              const curId = activeProjectIdRef.current;
+              if (curMeta?.storageType === 'github' && curId) {
+                if (!nextAuth.isSignedIn) {
+                  const patched = {
+                    ...curMeta,
+                    github: curMeta.github ? { ...curMeta.github, canPush: false } : undefined
+                  };
+                  setActiveProjectMeta(patched);
+                  void projectRepository.updateMeta(curId, { github: patched.github });
+                } else if (typeof navigator === 'undefined' || navigator.onLine) {
+                  githubSyncService
+                    .checkRemoteStatus(curId)
+                    .then((updatedMeta) => {
+                      if (updatedMeta.id === activeProjectIdRef.current) {
+                        setActiveProjectMeta(updatedMeta);
+                      }
+                      return refreshProjectsList(false);
+                    })
+                    .catch(() => {});
+                }
+              }
+            }}
+          />
+
+          {/* GitHub Import / Link Repository Modal */}
+          <GitHubRepoModal
+            isOpen={Boolean(githubRepoModal)}
+            mode={githubRepoModal?.mode || 'import'}
+            sourceProject={githubRepoModal?.project || null}
+            githubAuth={githubAuth}
+            onClose={() => setGithubRepoModal(null)}
+            onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
+            onImportRepo={handleImportGitHubRepo}
+            onLinkProject={handleLinkGitHubProject}
+          />
+
+          {/* GitHub Sync / Commit / Push / Pull Modal */}
+          <GitHubSyncModal
+            isOpen={isGitHubSyncOpen}
+            projectMeta={activeProjectMeta}
+            projectFiles={projectFiles}
+            gitState={activeGitHubState}
+            workingDiff={activeGitWorkingDiff}
+            githubAuth={githubAuth}
+            isBusy={isGitHubBusy}
+            onClose={() => setIsGitHubSyncOpen(false)}
+            onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
+            onCheckStatus={() => handleCheckGitHubStatus(activeProjectId)}
+            onCommitLocal={(msg, paths) => handleCommitLocalGitHub(activeProjectId, msg, paths)}
+            onCommitAndPush={(msg, paths, onProgress) =>
+              handleCommitAndPushGitHub(activeProjectId, msg, paths, onProgress)
             }
-          }
-        }}
-      />
-
-      {/* GitHub Import / Link Repository Modal */}
-      <GitHubRepoModal
-        isOpen={Boolean(githubRepoModal)}
-        mode={githubRepoModal?.mode || 'import'}
-        sourceProject={githubRepoModal?.project || null}
-        githubAuth={githubAuth}
-        onClose={() => setGithubRepoModal(null)}
-        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
-        onImportRepo={handleImportGitHubRepo}
-        onLinkProject={handleLinkGitHubProject}
-      />
-
-      {/* GitHub Sync / Commit / Push / Pull Modal */}
-      <GitHubSyncModal
-        isOpen={isGitHubSyncOpen}
-        projectMeta={activeProjectMeta}
-        projectFiles={projectFiles}
-        gitState={activeGitHubState}
-        workingDiff={activeGitWorkingDiff}
-        githubAuth={githubAuth}
-        isBusy={isGitHubBusy}
-        onClose={() => setIsGitHubSyncOpen(false)}
-        onOpenGitHubSettings={() => setIsGitHubSettingsOpen(true)}
-        onCheckStatus={() => handleCheckGitHubStatus(activeProjectId)}
-        onCommitLocal={(msg, paths) => handleCommitLocalGitHub(activeProjectId, msg, paths)}
-        onCommitAndPush={(msg, paths, onProgress) =>
-          handleCommitAndPushGitHub(activeProjectId, msg, paths, onProgress)
-        }
-        onPushOnly={(onProgress) => handlePushGitHub(activeProjectId, onProgress)}
-        onUndoLastCommit={() => handleUndoLastGitHubCommit(activeProjectId)}
-        onDiscardPaths={(paths) => handleDiscardGitHubPaths(activeProjectId, paths)}
-        onPull={(onProgress) => handlePullGitHub(activeProjectId, onProgress)}
-        onUnlink={() => handleUnlinkGitHub(activeProjectId)}
-        onMoveToBrowser={() => {
-          if (activeProjectMeta) {
-            setMoveTargetProject({
-              project: { ...activeProjectMeta, isRemoteOnly: false },
-              initialTarget: 'browser'
-            });
-          }
-        }}
-        onMoveToDrive={() => {
-          if (activeProjectMeta) {
-            setMoveTargetProject({
-              project: { ...activeProjectMeta, isRemoteOnly: false },
-              initialTarget: 'gdrive'
-            });
-          }
-        }}
-        onForkRepo={(onProgress) => handleForkActiveGitHubRepo(activeProjectId, onProgress)}
-      />
-
-      {/* Move Storage Modal */}
-      <MoveProjectModal
-        isOpen={Boolean(moveTargetProject)}
-        project={moveTargetProject?.project || null}
-        initialTarget={moveTargetProject?.initialTarget}
-        driveConfig={driveConfig}
-        driveAuth={driveAuth}
-        onClose={() => setMoveTargetProject(null)}
-        onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
-        onConfirmMove={handleConfirmMoveProject}
-      />
-
-      {/* Google Drive Settings Modal */}
-      <DriveSettingsModal
-        isOpen={isDriveSettingsOpen}
-        onClose={() => setIsDriveSettingsOpen(false)}
-        driveConfig={driveConfig}
-        driveAuth={driveAuth}
-        onConfigUpdated={(nextCfg) => {
-          setDriveConfig(nextCfg);
-          if (
-            googleDriveClient.getEffectiveApiKey(nextCfg) &&
-            sharedLoadState?.status === 'auth-required' &&
-            sharedLoadState.target.source === 'gdrive' &&
-            sharedLoadState.authError?.reason === 'no_api_key'
-          ) {
-            setIsDriveSettingsOpen(false);
-            void startLoadingShareTarget(sharedLoadState.target);
-          }
-          if (googleDriveClient.isSignedIn() && nextCfg.rootFolderId) {
-            refreshProjectsList(true);
-          }
-        }}
-        onAuthChanged={async (nextAuth) => {
-          setDriveAuth(nextAuth);
-          setDriveAuthExpiredNotice(false);
-          if (nextAuth.isSignedIn) {
-            if (
-              sharedLoadState?.status === 'auth-required' &&
-              sharedLoadState.target.source === 'gdrive'
-            ) {
-              setIsDriveSettingsOpen(false);
-              void startLoadingShareTarget(sharedLoadState.target);
-            }
-            await refreshProjectsList(true);
-          } else {
-            await refreshProjectsList(false);
-          }
-        }}
-      />
-
-      {/* Share Project / Script Link Builder Modal */}
-      <ShareLinkModal
-        isOpen={Boolean(shareModalContext)}
-        onClose={() => setShareModalContext(null)}
-        project={shareModalContext?.project || null}
-        projectFiles={shareModalContext?.files}
-        initialFilePath={shareModalContext?.initialFilePath}
-        sharedTargetFallback={shareModalContext?.sharedTargetFallback}
-        driveAuth={driveAuth}
-        hasDriveApiKey={Boolean(googleDriveClient.getEffectiveApiKey(driveConfig))}
-        gitUncommittedCount={
-          shareModalContext?.project?.id === activeProjectId
-            ? activeGitUncommittedCount
-            : shareModalContext?.project?.github?.uncommittedCount || 0
-        }
-        gitUnpushedCount={
-          shareModalContext?.project?.id === activeProjectId
-            ? activeGitUnpushedCount
-            : shareModalContext?.project?.github?.unpushedCount || 0
-        }
-        onOpenGitHubSync={() => {
-          const proj = shareModalContext?.project;
-          if (proj?.id && proj.id !== activeProjectId) {
-            void handleOpenGitHubSyncForProject({
-              ...proj,
-              isRemoteOnly: Boolean((proj as ProjectListItem).isRemoteOnly)
-            });
-          } else {
-            setIsGitHubSyncOpen(true);
-          }
-        }}
-        onSyncDriveNow={
-          shareModalContext?.project?.id
-            ? () => handleSyncProject(shareModalContext.project!.id)
-            : undefined
-        }
-        onLinkGitHub={
-          shareModalContext?.project && !shareModalContext.sharedTargetFallback
-            ? () => {
-                void handleOpenGitHubLinkForProject({
-                  ...shareModalContext.project!,
-                  isRemoteOnly: Boolean(
-                    (shareModalContext.project as ProjectListItem).isRemoteOnly
-                  )
+            onPushOnly={(onProgress) => handlePushGitHub(activeProjectId, onProgress)}
+            onUndoLastCommit={() => handleUndoLastGitHubCommit(activeProjectId)}
+            onDiscardPaths={(paths) => handleDiscardGitHubPaths(activeProjectId, paths)}
+            onPull={(onProgress) => handlePullGitHub(activeProjectId, onProgress)}
+            onUnlink={() => handleUnlinkGitHub(activeProjectId)}
+            onMoveToBrowser={() => {
+              if (activeProjectMeta) {
+                setMoveTargetProject({
+                  project: { ...activeProjectMeta, isRemoteOnly: false },
+                  initialTarget: 'browser'
                 });
               }
-            : undefined
-        }
-        onMoveToDrive={
-          shareModalContext?.project && !shareModalContext.sharedTargetFallback
-            ? () => {
+            }}
+            onMoveToDrive={() => {
+              if (activeProjectMeta) {
                 setMoveTargetProject({
-                  project: {
-                    ...shareModalContext.project!,
-                    isRemoteOnly: Boolean(
-                      (shareModalContext.project as ProjectListItem).isRemoteOnly
-                    )
-                  },
+                  project: { ...activeProjectMeta, isRemoteOnly: false },
                   initialTarget: 'gdrive'
                 });
               }
-            : undefined
-        }
-        onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
-      />
+            }}
+            onForkRepo={(onProgress) => handleForkActiveGitHubRepo(activeProjectId, onProgress)}
+          />
 
-      {/* Sync Conflict Resolution Modal (Drive & GitHub) */}
-      <SyncConflictModal
-        isOpen={Boolean(syncConflicts || githubConflicts)}
-        projectName={githubConflicts ? githubConflicts.projectName : syncConflicts?.projectName || ''}
-        conflicts={githubConflicts ? githubConflicts.items : syncConflicts?.items || []}
-        remoteLabel={githubConflicts ? 'GitHub' : 'Google Drive'}
-        remoteKind={githubConflicts ? 'github' : 'gdrive'}
-        onClose={() => {
-          if (githubConflicts) setGithubConflicts(null);
-          else setSyncConflicts(null);
-        }}
-        onResolve={githubConflicts ? handleResolveGitHubConflicts : handleResolveConflicts}
-      />
+          {/* Move Storage Modal */}
+          <MoveProjectModal
+            isOpen={Boolean(moveTargetProject)}
+            project={moveTargetProject?.project || null}
+            initialTarget={moveTargetProject?.initialTarget}
+            driveConfig={driveConfig}
+            driveAuth={driveAuth}
+            onClose={() => setMoveTargetProject(null)}
+            onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
+            onConfirmMove={handleConfirmMoveProject}
+          />
 
-      {/* Dynamic Libraries & Fonts Manager Dialog */}
-      <LibrariesModal
-        isOpen={isLibrariesOpen}
-        projectFiles={projectFiles}
-        onClose={() => setIsLibrariesOpen(false)}
-        onLibrariesChanged={async () => {
-          const libs = await refreshLibraries();
-          handleRender(code, projectFiles, libs, activeFilePath, activeParamValues);
-          extractParamsForFile(code, projectFiles, libs, activeFilePath);
-        }}
-        onFontsChanged={async () => {
-          await refreshFonts();
-          handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
-          extractParamsForFile(code, projectFiles, installedLibraries, activeFilePath);
-        }}
-      />
+          {/* Google Drive Settings Modal */}
+          <DriveSettingsModal
+            isOpen={isDriveSettingsOpen}
+            onClose={() => setIsDriveSettingsOpen(false)}
+            driveConfig={driveConfig}
+            driveAuth={driveAuth}
+            onConfigUpdated={(nextCfg) => {
+              setDriveConfig(nextCfg);
+              if (
+                googleDriveClient.getEffectiveApiKey(nextCfg) &&
+                sharedLoadState?.status === 'auth-required' &&
+                sharedLoadState.target.source === 'gdrive' &&
+                sharedLoadState.authError?.reason === 'no_api_key'
+              ) {
+                setIsDriveSettingsOpen(false);
+                void startLoadingShareTarget(sharedLoadState.target);
+              }
+              if (googleDriveClient.isSignedIn() && nextCfg.rootFolderId) {
+                refreshProjectsList(true);
+              }
+            }}
+            onAuthChanged={async (nextAuth) => {
+              setDriveAuth(nextAuth);
+              setDriveAuthExpiredNotice(false);
+              if (nextAuth.isSignedIn) {
+                if (
+                  sharedLoadState?.status === 'auth-required' &&
+                  sharedLoadState.target.source === 'gdrive'
+                ) {
+                  setIsDriveSettingsOpen(false);
+                  void startLoadingShareTarget(sharedLoadState.target);
+                }
+                await refreshProjectsList(true);
+              } else {
+                await refreshProjectsList(false);
+              }
+            }}
+          />
+
+          {/* Share Project / Script Link Builder Modal */}
+          <ShareLinkModal
+            isOpen={Boolean(shareModalContext)}
+            onClose={() => setShareModalContext(null)}
+            project={shareModalContext?.project || null}
+            projectFiles={shareModalContext?.files}
+            initialFilePath={shareModalContext?.initialFilePath}
+            sharedTargetFallback={shareModalContext?.sharedTargetFallback}
+            driveAuth={driveAuth}
+            hasDriveApiKey={Boolean(googleDriveClient.getEffectiveApiKey(driveConfig))}
+            gitUncommittedCount={
+              shareModalContext?.project?.id === activeProjectId
+                ? activeGitUncommittedCount
+                : shareModalContext?.project?.github?.uncommittedCount || 0
+            }
+            gitUnpushedCount={
+              shareModalContext?.project?.id === activeProjectId
+                ? activeGitUnpushedCount
+                : shareModalContext?.project?.github?.unpushedCount || 0
+            }
+            onOpenGitHubSync={() => {
+              const proj = shareModalContext?.project;
+              if (proj?.id && proj.id !== activeProjectId) {
+                void handleOpenGitHubSyncForProject({
+                  ...proj,
+                  isRemoteOnly: Boolean((proj as ProjectListItem).isRemoteOnly)
+                });
+              } else {
+                setIsGitHubSyncOpen(true);
+              }
+            }}
+            onSyncDriveNow={
+              shareModalContext?.project?.id
+                ? () => handleSyncProject(shareModalContext.project!.id)
+                : undefined
+            }
+            onLinkGitHub={
+              shareModalContext?.project && !shareModalContext.sharedTargetFallback
+                ? () => {
+                    void handleOpenGitHubLinkForProject({
+                      ...shareModalContext.project!,
+                      isRemoteOnly: Boolean(
+                        (shareModalContext.project as ProjectListItem).isRemoteOnly
+                      )
+                    });
+                  }
+                : undefined
+            }
+            onMoveToDrive={
+              shareModalContext?.project && !shareModalContext.sharedTargetFallback
+                ? () => {
+                    setMoveTargetProject({
+                      project: {
+                        ...shareModalContext.project!,
+                        isRemoteOnly: Boolean(
+                          (shareModalContext.project as ProjectListItem).isRemoteOnly
+                        )
+                      },
+                      initialTarget: 'gdrive'
+                    });
+                  }
+                : undefined
+            }
+            onOpenDriveSettings={() => setIsDriveSettingsOpen(true)}
+          />
+
+          {/* Sync Conflict Resolution Modal (Drive & GitHub) */}
+          <SyncConflictModal
+            isOpen={Boolean(syncConflicts || githubConflicts)}
+            projectName={githubConflicts ? githubConflicts.projectName : syncConflicts?.projectName || ''}
+            conflicts={githubConflicts ? githubConflicts.items : syncConflicts?.items || []}
+            remoteLabel={githubConflicts ? 'GitHub' : 'Google Drive'}
+            remoteKind={githubConflicts ? 'github' : 'gdrive'}
+            onClose={() => {
+              if (githubConflicts) setGithubConflicts(null);
+              else setSyncConflicts(null);
+            }}
+            onResolve={githubConflicts ? handleResolveGitHubConflicts : handleResolveConflicts}
+          />
+
+          {/* Dynamic Libraries & Fonts Manager Dialog */}
+          <LibrariesModal
+            isOpen={isLibrariesOpen}
+            projectFiles={projectFiles}
+            onClose={() => setIsLibrariesOpen(false)}
+            onLibrariesChanged={async () => {
+              const libs = await refreshLibraries();
+              handleRender(code, projectFiles, libs, activeFilePath, activeParamValues);
+              extractParamsForFile(code, projectFiles, libs, activeFilePath);
+            }}
+            onFontsChanged={async () => {
+              await refreshFonts();
+              handleRender(code, projectFiles, installedLibraries, activeFilePath, activeParamValues);
+              extractParamsForFile(code, projectFiles, installedLibraries, activeFilePath);
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }
