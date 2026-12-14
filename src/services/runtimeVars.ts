@@ -45,6 +45,17 @@ export const WEBSCAD_VERSION_INFO: WebScadVersionInfo = parseWebScadVersion(
 );
 
 /**
+ * Normalizes an ephemeral Emscripten VFS `.scad` copy by stripping a leading UTF-8 BOM
+ * and converting CRLF/CR line endings to LF. OpenSCAD WASM's comment parser (`-o .param`)
+ * leaves trailing `\r` on `//` comments, which breaks Customizer dropdowns/sliders/steps,
+ * and drops line-1 captions preceded by `\uFEFF`. Line counts remain identical.
+ */
+export function normalizeScadForVfs(code: string): string {
+  const withoutBom = code.startsWith('\uFEFF') ? code.slice(1) : code;
+  return withoutBom.replace(/\r\n?/g, '\n');
+}
+
+/**
  * Prepends runtime special variables (`$preview`, `$webscad`, `$webscad_version`,
  * `$webscad_version_num`, and optional `$t`) on line 1 of an ephemeral Emscripten VFS
  * copy without inserting a newline so line numbers and Customizer `-p/-P` presets remain exact.
@@ -71,6 +82,6 @@ export function prependRuntimeSpecialVars(
     assignments.push(`$t = ${formatted};`);
   }
 
-  const cleanCode = code.startsWith('\uFEFF') ? code.slice(1) : code;
+  const cleanCode = normalizeScadForVfs(code);
   return `${assignments.join(' ')} ${cleanCode}`;
 }

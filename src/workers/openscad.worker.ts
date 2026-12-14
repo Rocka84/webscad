@@ -7,7 +7,7 @@
 import { extractCsgDebugScad } from '../services/csgModifiers';
 import { BUILTIN_FONT_FILES, isFontFile, sanitizeFontPath } from '../services/fontUtils';
 import { RemoteUrlResolver, RemoteUrlSummary } from '../services/remoteUrlResolver';
-import { prependRuntimeSpecialVars } from '../services/runtimeVars';
+import { normalizeScadForVfs, prependRuntimeSpecialVars } from '../services/runtimeVars';
 import type { SupportedLocale } from '../i18n/locale';
 import {
   formatWorkerMessage,
@@ -302,8 +302,9 @@ async function createMountedInstance(
   // 1. Mount persistent / cached libraries
   if (libraries) {
     for (const [libPath, libContent] of Object.entries(libraries)) {
-      safeWriteFile(fs, `/libraries/${libPath}`, libContent);
-      safeWriteFile(fs, `/${libPath}`, libContent);
+      const mountedContent = /\.scad$/i.test(libPath) ? normalizeScadForVfs(libContent) : libContent;
+      safeWriteFile(fs, `/libraries/${libPath}`, mountedContent);
+      safeWriteFile(fs, `/${libPath}`, mountedContent);
     }
   }
 
@@ -311,7 +312,11 @@ async function createMountedInstance(
   // and mirror project fonts into /fonts/project/ so Fontconfig finds them automatically
   if (files) {
     for (const [relPath, fileContent] of Object.entries(files)) {
-      safeWriteFile(fs, `/${relPath}`, fileContent);
+      const mountedContent =
+        typeof fileContent === 'string' && /\.scad$/i.test(relPath)
+          ? normalizeScadForVfs(fileContent)
+          : fileContent;
+      safeWriteFile(fs, `/${relPath}`, mountedContent);
       if (isFontFile(relPath)) {
         const cleanFontRel = sanitizeFontPath(relPath);
         const bytes = toUint8Array(fileContent);
@@ -328,7 +333,7 @@ async function createMountedInstance(
       ? mainPath
       : `/${mainPath}`
     : `/input_${id}.scad`;
-  safeWriteFile(fs, inPath, code);
+  safeWriteFile(fs, inPath, normalizeScadForVfs(code));
 
   // 4. Write Customizer preset overrides JSON if present
   const presetArgs: string[] = [];
