@@ -33,7 +33,7 @@ import {
   highlightSelectionMatches,
   selectNextOccurrence
 } from '@codemirror/search';
-import { cpp } from '@codemirror/lang-cpp';
+import { openscad } from '../services/openscadLanguage';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { MobileKeyboardToolbar } from './MobileKeyboardToolbar';
 import { EditorSearchBar } from './EditorSearchBar';
@@ -199,11 +199,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         highlightActiveLineGutter(),
         highlightActiveLine(),
         history(),
-        bracketMatching(),
+        bracketMatching({ maxScanDistance: 50000 }),
         closeBrackets(),
         indentOnInput(),
         foldGutter(),
-        cpp(), // OpenSCAD uses C-like syntax
+        openscad(),
         oneDark,
         search({
           createPanel: () => {

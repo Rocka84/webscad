@@ -256,6 +256,18 @@ body .cm-editor .cm-selectionMatch {
   border-radius: 2px;
 }
 
+body .cm-editor.cm-focused .cm-matchingBracket {
+  background-color: rgba(56, 189, 248, 0.24);
+  outline: 1px solid rgba(56, 189, 248, 0.65);
+  border-radius: 2px;
+}
+
+body .cm-editor.cm-focused .cm-nonmatchingBracket {
+  background-color: rgba(244, 63, 94, 0.28);
+  outline: 1px solid rgba(244, 63, 94, 0.8);
+  border-radius: 2px;
+}
+
 /* Optional WebSCAD UI Themes */
 html[data-theme="cobalt-lime"] {
   --color-amber-100: #f7fee7;
