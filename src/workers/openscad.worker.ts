@@ -8,6 +8,7 @@ import { extractCsgDebugScad } from '../services/csgModifiers';
 import { BUILTIN_FONT_FILES, isFontFile, sanitizeFontPath } from '../services/fontUtils';
 import { RemoteUrlResolver, RemoteUrlSummary } from '../services/remoteUrlResolver';
 import { normalizeScadForVfs, prependRuntimeSpecialVars } from '../services/runtimeVars';
+import { ensureBinaryStl } from '../services/stlUtils';
 import type { SupportedLocale } from '../i18n/locale';
 import {
   formatWorkerMessage,
@@ -384,6 +385,7 @@ async function compileSnippetToStl(
       inPath,
       '-o',
       outPath,
+      '--export-format=binstl',
       '--backend=manifold',
       '--enable=textmetrics'
     ]);
@@ -715,7 +717,8 @@ self.onmessage = async (
       return;
     }
 
-    // format === 'stl' in Full Render mode: emit both colored OFF (for viewport) and binary/ASCII STL (for export/fallback)
+    // format === 'stl' in Full Render mode: emit colored OFF (for viewport) + STL in a single pass,
+    // then normalize STL to compact Binary STL (--export-format=binstl overrides -o .off globally)
     const outOffPath = `/output_${id}.off`;
     const outStlPath = `/output_${id}.stl`;
     const args = [
@@ -739,7 +742,7 @@ self.onmessage = async (
 
     const offText: string = fs.readFile(outOffPath, { encoding: 'utf8' });
     const stlBytes: Uint8Array = fs.readFile(outStlPath);
-    const stlBuffer = copyToArrayBuffer(stlBytes);
+    const stlBuffer = ensureBinaryStl(stlBytes);
     const durationMs = Math.round(performance.now() - startTime);
 
     (self as unknown as Worker).postMessage(
